@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 <title>Riff City</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <meta name="description" content="Riff City: a music game about rhythm, melody, harmony, meter, sound and music history.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -30,10 +30,11 @@
   --pink: #D42A7C;
   --blue: #2A4FD6;
   --sun: #F2A20C;
-  --mint: #0C8F71;
+  --mint: #0A7A60;
   --violet: #6A44CF;
   --on-accent: #FFFFFF;
   --shadow: #1B1838;
+  --focus: #B45309;
   --kick: #2A4FD6;
   --snare: #D42A7C;
   --clap: #F2A20C;
@@ -64,7 +65,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --paper: #121129; --card: #1C1A3B; --ink: #F0EEFF; --ink-2: #B4B0DA; --line: #3A3764; --soft: #262450;
-    --pink: #FF5FAB; --blue: #8099FF; --sun: #FFC444; --mint: #3AD4A9; --violet: #AB8EFF; --on-accent: #121129; --shadow: #000000;
+    --pink: #FF5FAB; --blue: #8099FF; --sun: #FFC444; --mint: #3AD4A9; --violet: #AB8EFF; --on-accent: #121129; --shadow: #000000; --focus: var(--sun);
     --kick: #8099FF; --snare: #FF5FAB; --clap: #FFC444; --hat: #3AD4A9; --perc: #AB8EFF; --bass: #AB8EFF; --chord: #FF5FAB;
     --tint-blue: #2A3366; --tint-sun: #4A3A16; --tint-pink: #4C2240; --tint-mint: #173F3A;
     --sky: #14133A; --sky-2: #5B2C66; --far: #262463; --b1: #5E2A4E; --b2: #22397E; --b3: #13504A; --win: #121130; --win-lit: #FFC444;
@@ -74,7 +75,7 @@
 }
 :root[data-theme="dark"] {
   --paper: #121129; --card: #1C1A3B; --ink: #F0EEFF; --ink-2: #B4B0DA; --line: #3A3764; --soft: #262450;
-  --pink: #FF5FAB; --blue: #8099FF; --sun: #FFC444; --mint: #3AD4A9; --violet: #AB8EFF; --on-accent: #121129; --shadow: #000000;
+  --pink: #FF5FAB; --blue: #8099FF; --sun: #FFC444; --mint: #3AD4A9; --violet: #AB8EFF; --on-accent: #121129; --shadow: #000000; --focus: var(--sun);
   --kick: #8099FF; --snare: #FF5FAB; --clap: #FFC444; --hat: #3AD4A9; --perc: #AB8EFF; --bass: #AB8EFF; --chord: #FF5FAB;
   --tint-blue: #2A3366; --tint-sun: #4A3A16; --tint-pink: #4C2240; --tint-mint: #173F3A;
   --sky: #14133A; --sky-2: #5B2C66; --far: #262463; --b1: #5E2A4E; --b2: #22397E; --b3: #13504A; --win: #121130; --win-lit: #FFC444;
@@ -93,7 +94,7 @@ h4 { font-size: 1rem; }
 p { margin: 0 0 0.7em; }
 a { color: var(--blue); }
 button, input, select, textarea { font: inherit; color: inherit; }
-:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .small { font-size: 0.88rem; }
 .muted { color: var(--ink-2); }
@@ -576,7 +577,7 @@ button.pr-count { cursor: pointer; }
 .town-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .town-world { position: relative; border: 3px solid var(--ink); border-radius: 10px; overflow: hidden; box-shadow: 5px 5px 0 var(--shadow); background: #F7D9A8; aspect-ratio: 3 / 2; touch-action: none; }
 .town-world:focus { outline: none; }
-.town-world:focus-visible { outline: 4px solid var(--sun); outline-offset: 3px; }
+.town-world:focus-visible { outline: 4px solid var(--focus); outline-offset: 3px; }
 .town-svg { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-select: none; }
 .town-svg .t-sign { font-family: 'Bangers', 'Bungee', Impact, sans-serif; letter-spacing: 1px; }
 .town-svg .t-small, .window-big .t-small, .poster-svg .t-small { font-family: var(--body); font-size: 12px; font-weight: 700; }
@@ -991,6 +992,11 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
 /* 1.8.2: buttons that stay focusable while unavailable (Undo, Redo, Drum fill) */
 .btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
 
+/* Touch screens (1.9.1): 44 px tap targets for small buttons, choices and step cells. */
+@media (pointer: coarse) {
+  .btn.small, .seg-btn, .seg.small .seg-btn, .icon-btn, .av-opt { min-height: 44px; }
+  .cell { height: 44px; }
+}
 </style>
 </head>
 <body>
