@@ -223,6 +223,7 @@ input[type="range"] { accent-color: var(--blue); }
 .portrait { flex: none; background: var(--tint-blue); border: 2px solid var(--ink); border-radius: 50%; }
 .bubble { position: relative; background: var(--card); border: 2px solid var(--ink); border-radius: 8px; padding: 12px 16px; flex: 1; min-width: 0; }
 .bubble p:last-child { margin-bottom: 0; }
+.bubble .say-more { margin-top: 4px; }
 .who { font-family: var(--mono); font-size: 0.78rem; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.08em; }
 .mission-nav { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 24px; padding-top: 16px; border-top: 2px solid var(--line); }
 .checklist h4 { font-family: var(--mono); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.12em; color: var(--ink-2); }
@@ -903,6 +904,8 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
 /* ---------- Tap-along practice (1.6.0, from the unreleased 1.0 "final look" work) ---------- */
 .practice { border: 2px dashed var(--line); border-radius: 8px; padding: 10px 14px; }
 .practice summary { cursor: pointer; font-weight: 700; }
+.keys-help { margin-top: 10px; }
+.keys-help summary { cursor: pointer; font-weight: 700; min-height: 44px; display: flex; align-items: center; }
 .practice[open] { border-style: solid; border-color: var(--ink); }
 .tapalong { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
 .tap-pad { align-self: center; width: min(220px, 70vw); aspect-ratio: 1 / 1; border-radius: 50%; border: 3px solid var(--ink); background: var(--pink); color: var(--on-accent); box-shadow: 5px 5px 0 var(--shadow); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; touch-action: manipulation; user-select: none; }
@@ -994,6 +997,9 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
 }
 /* 1.8.2: buttons that stay focusable while unavailable (Undo, Redo, Drum fill) */
 .btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+/* 1.9.2: a locked mission Continue explains what is left when pressed, so it should look
+   "not yet, tap for a hint", not dead: readable colors and a dashed outline. */
+.mission-nav .btn.primary[aria-disabled="true"] { opacity: 1; background: var(--card); color: var(--ink); border-style: dashed; cursor: help; box-shadow: none; }
 
 /* Touch screens (1.9.1): 44 px tap targets for small buttons, choices and step cells. */
 @media (pointer: coarse) {
@@ -3898,7 +3904,17 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
     setTimeout(() => { try { b.disconnect(); } catch (e) { /* ignore */ } tr.stats.liveBuses = Math.max(0, tr.stats.liveBuses - 1); }, delayMs);
   }
 
+  // A source that throws would otherwise fail every 25 ms with the transport still "playing" and
+  // silent (1.9.2): stop cleanly and say so instead.
   function tick() {
+    try { schedule(); } catch (err) {
+      try { console.error('Riff City playback stopped:', err); } catch (e) { /* ignore */ }
+      try { tr.stop(); } catch (e) { if (timer) { clearInterval(timer); timer = null; } tr.state = 'stopped'; tr.source = null; }
+      if (RC.ui && RC.ui.toast) RC.ui.toast('The music stopped because of a problem. Press play to try again.', 'warn');
+    }
+  }
+
+  function schedule() {
     const ctx = A.ctx;
     if (!ctx || tr.state !== 'playing') return;
     const horizon = ctx.currentTime + LOOKAHEAD;
@@ -5383,9 +5399,22 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
       next: () => contBtn.click(),
     };
 
-    const talk = h('div.talk', RC.ui.portrait(def.mentor, 56),
-      h('div.bubble', h('p.who', mentor.name + ' · ' + mentor.role),
-        (typeof step.say === 'function' ? step.say(ctx) : step.say || []).map((line) => h('p', RC.ui.rich(line)))));
+    // On a replay the player has heard this before (1.9.2): show the first line and a button for the rest.
+    const sayLines = (typeof step.say === 'function' ? step.say(ctx) : step.say || []).map((line) => h('p', RC.ui.rich(line)));
+    const bubble = h('div.bubble', h('p.who', mentor.name + ' · ' + mentor.role), sayLines);
+    if (run.replay && sayLines.length > 1) {
+      const rest = sayLines.slice(1);
+      rest.forEach((p) => { p.hidden = true; });
+      const more = h('button.btn.small.say-more', { type: 'button', 'aria-expanded': 'false' }, 'Show all ' + sayLines.length + ' lines');
+      more.addEventListener('click', () => {
+        const open = more.getAttribute('aria-expanded') !== 'true';
+        rest.forEach((p) => { p.hidden = !open; });
+        more.setAttribute('aria-expanded', String(open));
+        more.textContent = open ? 'Show less' : 'Show all ' + sayLines.length + ' lines';
+      });
+      bubble.appendChild(more);
+    }
+    const talk = h('div.talk', RC.ui.portrait(def.mentor, 56), bubble);
 
     main.appendChild(h('section.mission', { dataset: { mission: def.id, step: step.id } },
       sceneWrap,
@@ -7950,6 +7979,9 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
     });
   }
 
+  // Keyboard keys, in About and in Settings > Help (1.9.2: also listed in Settings, and the black keys named).
+  const KEYS_HELP = 'P plays or stops the main music on screen. Arrow keys move around a grid and Space or Enter toggles a square. On the keyboard screens, the keys A to L play notes and W E T Y U play the black keys. On Crate Lane, arrow keys or W A S D walk and E or Enter looks or talks. Escape closes a window.';
+
   function showSettings() {
     const st = app.state;
     const s = st.settings;
@@ -8004,7 +8036,8 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
         toggle('labels', 'Show note names on keys and staffs'),
         toggle('captions', 'Sound captions', 'Shows the names of the sounds playing, in the picture at the top of each place.'),
         toggle('reducedMotion', 'Reduce motion', 'Dancers glow instead of bouncing, and the camera on Crate Lane jumps instead of gliding.'),
-        toggle('letterKeys', 'Letter-key shortcuts', 'P plays or stops the music, and letter keys play the on-screen keyboards. Turn this off if you use speech input. Crate Lane walking keys work only while the street has focus.')),
+        toggle('letterKeys', 'Letter-key shortcuts', 'P plays or stops the music, and letter keys play the on-screen keyboards. Turn this off if you use speech input. Crate Lane walking keys work only while the street has focus.'),
+        h('details.keys-help', h('summary', 'Keyboard keys'), h('p.small', KEYS_HELP))),
       appSection(),
       h('section', h('h3', 'Your save'), saveLine,
         h('p.small.muted', 'Progress saves automatically on this device only. No account, and nothing is sent anywhere. A backup file or a save code is a copy you can keep or move to another browser. Restoring always shows you what you would get first.'),
@@ -8061,7 +8094,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
       h('p', 'Requirements check one musical feature at a time and accept many different answers. Every listening question has a visual hint, and no step needs split-second timing. The optional tap-along practice in Mission 1 and the Studio is the only timed activity. Crate Lane\'s two history cases teach checking claims against evidence; the Riff Arcade adds short practice levels.'),
       h('div.row-gap', h('button.btn', { type: 'button', onclick: showGuide }, 'Open the printable teacher guide')),
       h('h3', 'Keyboard'),
-      h('p', 'P plays or stops the main music on screen. Arrow keys move around a grid and Space or Enter toggles a square. On the keyboard screens, the keys A to L play notes. On Crate Lane, arrow keys or W A S D walk and E or Enter looks or talks. Escape closes a window.'),
+      h('p', KEYS_HELP),
       h('h3', 'Play it like an app'),
       h('p', 'Hosted on a website, Riff City can be added to a home screen and played offline; see Settings. The game is the same either way.'),
       h('h3', 'Privacy'),
