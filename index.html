@@ -2081,7 +2081,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
         const after = li >= 0 ? mv[li + 1] : null;
         return [
           item('five', 'At least 5 notes', n.length >= 5, 'Add ' + (5 - n.length) + ' more note' + (5 - n.length === 1 ? '' : 's') + '.'),
-          item('leap', 'One leap of five letter names or more', li >= 0, 'Try a jump like C to G, D to A, or E to C.'),
+          item('leap', 'One leap of five letter names or more', li >= 0, 'Try a jump like C to G, D to A, or E up to C.'),
           item('turn', 'After the leap, the next note moves the other way', Boolean(after) && dir(after.d) === -dir(mv[li].d),
             li < 0 ? 'Make the leap first.' : !after ? 'Add a note after the leap.' : 'You leapt ' + (mv[li].d > 0 ? 'up' : 'down') + ', so the next note should go ' + (mv[li].d > 0 ? 'down' : 'up') + '.'),
           item('home', 'Ends on C', n.length > 0 && isC(n[n.length - 1]), 'Make the last note a C.'),
@@ -2090,7 +2090,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
     },
     {
       id: 'mirror', cab: 'melody', kind: 'melody', title: 'Mirror Melody', call: MIRROR_CALL,
-      teach: 'The top bar is a call. Write a mirror answer: wherever the call goes up, yours goes down, and wherever it goes down, yours goes up. Use the same number of notes. Flipping a melody upside down like this is called inversion.',
+      teach: 'The top bar is a call. Write a mirror answer: wherever the call goes up, yours goes down, and wherever it goes down, yours goes up. Use the same number of notes. Flipping a melody upside down like this is called inversion. Composers\' strict inversion also keeps each jump the same size; here only the direction must flip.',
       start: () => filled(8, null),
       check: (slots) => {
         const callMoves = moves(notesOf(MIRROR_CALL));
@@ -2438,7 +2438,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
     // ---------------- Meter Mixer (1.8): 6/8 and 7/8 ----------------
     Object.assign({
       id: 'two-big-beats', cab: 'meter', kind: 'grid', title: 'Two Big Beats',
-      teach: 'A bar of 6/8 has six quick pulses in two groups of three: ONE two three, FOUR five six. Each group feels like one big beat, so 6/8 swings along in two. Play the example, then put a kick on the first pulse of each group (pulses 1 and 4) and a hi-hat on all six.',
+      teach: 'A bar of 6/8 has six quick pulses in two groups of three: ONE two three, FOUR five six. Each group feels like one big beat, so 6/8 moves along in two. Play the example, then put a kick on the first pulse of each group (pulses 1 and 4) and a hi-hat on all six.',
       example: { kick: [0, 3], hat: [0, 1, 2, 3, 4, 5] },
       rows: ['kick', 'snare', 'clap', 'hat'], start: () => pattern({}, 6),
       check: (p) => groupCheck(p, [0, 3], 6),
@@ -6742,7 +6742,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
           body.append(q.el);
           if (ctx.data.q) q.el.appendChild(h('p.done-note', 'Answered.'));
           body.append(h('div.cards', RC.historyCard({ kind: 'real', title: 'Other ways to group beats', refs: ['wiki_aksak', 'folkways_ewe'],
-            body: ['Riff City covers 3/4 and 4/4 for now, but music around the world groups beats in many other ways.',
+            body: ['Riff City\'s missions use 3/4 and 4/4; the Meter Mixer cabinet adds 6/8 and 7/8, and Crate Lane\'s second case counts in five. Music around the world groups beats in many other ways.',
               'In Turkish and Balkan music, some dance rhythms combine groups of 2 and 3, such as 2+2+3, seven pulses in all. They are often called aksak, a Turkish word meaning "limping".',
               'Ewe drumming from southeastern Ghana is guided by a repeating bell pattern played on the gankogui, a double bell. Teaching materials often write it in 6/8 or 12/8. These traditions have their own names and ways of counting that this game does not teach yet.'] })));
           return {};
@@ -7889,7 +7889,8 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
       title: 'Restore from this ' + what + '?',
       body: (res.from === 'v1' ? 'This ' + what + ' comes from Riff City 1.0; it will be copied into this version. '
         : res.from === 'v2-1.1' ? 'This ' + what + ' comes from Riff City 1.1; it will be updated for this version. '
-          : res.from === 'v2-1.2' ? 'This ' + what + ' comes from Riff City 1.2, 1.3 or 1.4; it will be updated for this version. ' : '') +
+          : res.from === 'v2-1.2' ? 'This ' + what + ' comes from Riff City 1.2 or 1.3; it will be updated for this version. '
+            : res.from === 'v2-1.4' ? 'This ' + what + ' comes from an earlier version of Riff City (1.4 or later); it will be updated for this version. ' : '') +
         'Your current progress will be replaced. A copy of it is kept as your previous save first.',
       yes: 'Restore', done: 'Progress restored from the ' + what + '.',
     });
@@ -8019,16 +8020,20 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
   // Teacher and parent guide (1.8): built from the game's own data, printable, and free of player data.
   function showGuide() {
     const A = RC.arcade;
-    const NEW18 = ['two-big-beats', 'twos-or-threes', 'six-eight-groove', 'two-two-three', 'seven-eight-groove', 'build-g', 'build-d', 'build-am', 'find-home'];
+    // The release each level arrived in (1.9.1): the star marks only levels new in this release.
+    const SINCE = { 'two-big-beats': '1.8', 'twos-or-threes': '1.8', 'six-eight-groove': '1.8', 'two-two-three': '1.8', 'seven-eight-groove': '1.8', 'build-g': '1.8', 'build-d': '1.8', 'build-am': '1.8', 'find-home': '1.8', 'home-in-f': '1.9' };
+    const REL = (RC.VERSION.match(/^\d+\.\d+/) || [''])[0];
+    const isNew = (id) => Object.prototype.hasOwnProperty.call(SINCE, id) && SINCE[id] === REL;
+    const anyNew = A.LEVELS.some((l) => isNew(l.id));
     const body = h('div.guide',
       h('p', 'Riff City ' + RC.VERSION + ' is a browser music game for beginners, about ages 12 to 15. Players build beats, melodies, chords, bass lines and a whole song, then hear the neighborhood play it back. Music history is woven in, with sources listed in About. Each mission takes roughly 10 to 20 minutes (an estimate, not yet timed with players).'),
       h('h3', 'The six missions'),
       h('ol', RC.missions.list.map((m) => h('li', h('strong', m.title + '. '), m.summary, m.steps ? h('br') : null,
         m.steps ? h('small', 'Steps: ' + m.steps.map((s) => s.title).join(' · ')) : null))),
       h('h3', 'Riff Arcade: short practice levels'),
-      h('p.small', 'Each cabinet opens when its mission is finished; a few levels are free from the start. 🎧 marks listening levels: each also has a picture hint, so it can be cleared with the sound off. ★ marks levels new in 1.8.'),
+      h('p.small', 'Each cabinet opens when its mission is finished; a few levels are free from the start. 🎧 marks listening levels: each also has a picture hint, so it can be cleared with the sound off.' + (anyNew ? ' ★ marks levels new in ' + REL + '.' : '')),
       h('ul', A.CABINETS.map((c) => h('li', h('strong', c.title + ' '), h('small', '(after ' + RC.missions.byId[c.unlock].title + '): '),
-        A.LEVELS.filter((l) => l.cab === c.id).map((l) => l.title + (l.ear ? ' 🎧' : '') + (NEW18.includes(l.id) ? ' ★' : '')).join(', ')))),
+        A.LEVELS.filter((l) => l.cab === c.id).map((l) => l.title + (l.ear ? ' 🎧' : '') + (isNew(l.id) ? ' ★' : '')).join(', ')))),
       h('h3', 'Crate Lane: history detective work'),
       h('p', 'Two cases, "The Song That Came Back" ("Blue Moon of Kentucky") and "Counting in Five" (the Dave Brubeck Quartet\'s "Take Five"). Players collect evidence cards, put dates in order, choose an explanation the evidence supports and build a shop-window display. Wrong explanations are allowed to be tried; the game points back to the evidence.'),
       h('h3', 'Ways in for every player'),
@@ -8043,8 +8048,8 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
         h('li', 'After Block Party: why might a dancer want the "break" of a record to last longer? What did the early DJs do about it?'),
         h('li', 'After Rooftop Reply: how is a musical call and response like a conversation? Can you answer without copying?'),
         h('li', 'After Bass and Harmony: what changes when the bass plays the root, and what changes when it moves?'),
-        h('li', 'After Rhythm Junction and the new meter levels: 3/4 and 6/8 both have six eighth notes in a bar. How do they feel different? Where do you feel the strong beats in 2 + 2 + 3?'),
-        h('li', 'After the new key levels: what makes a chord sound like "home"? Is it the same note in every key?'),
+        h('li', 'After Rhythm Junction and the Meter Mixer levels: 3/4 and 6/8 both have six eighth notes in a bar. How do they feel different? Where do you feel the strong beats in 2 + 2 + 3?'),
+        h('li', 'After the Chord Lab\'s key levels: what makes a chord sound like "home"? Is it the same note in every key?'),
         h('li', 'After Crate Lane: which claims had the strongest evidence? Where did the sources disagree, and how did the game say so?')),
       h('h3', 'Saving, backups and sharing'),
       h('ul',
