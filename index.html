@@ -482,6 +482,7 @@ button.pr-count { cursor: pointer; }
 .m-lock rect { fill: #1B1838; } .m-lock path { stroke: #1B1838; stroke-width: 4; }
 .m-found { cursor: pointer; }
 .m-found-hit { fill: transparent; }
+.m-found-reach { fill: transparent; cursor: pointer; }
 .m-found-dot { fill: var(--sun); stroke: #1B1838; stroke-width: 3; animation: pulse 1.6s infinite; transform-box: fill-box; transform-origin: center; }
 .m-found.got .m-found-dot { fill: var(--mint); animation: none; }
 .m-found:focus { outline: none; }
@@ -528,7 +529,7 @@ button.pr-count { cursor: pointer; }
 .av-opts { display: flex; flex-wrap: wrap; gap: 6px; }
 .av-opt { border: 2px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 5px 10px; min-height: 38px; cursor: pointer; font-size: 0.85rem; display: inline-flex; align-items: center; }
 .av-opt[aria-checked="true"] { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue); }
-.av-opt:disabled { opacity: 0.45; cursor: not-allowed; }
+.av-opt:disabled, .av-opt[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
 .av-opt .sw { width: 22px; height: 22px; border-radius: 50%; background: var(--sw); border: 2px solid var(--ink); display: block; }
 .toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: center; width: min(92vw, 520px); pointer-events: none; }
 .toast { background: var(--ink); color: var(--card); border-radius: 8px; padding: 10px 16px; font-weight: 700; box-shadow: 3px 3px 0 var(--sun); transition: opacity 0.4s; text-align: center; }
@@ -7455,8 +7456,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
         return RC.audio.syncKicks(app.state.comp.kicks);
       }).then(() => {
         const firstRun = !app.state.avatarChosen;
-        app.go(hotData && hotData.screen && hotData.screen !== 'title' ? hotData.screen : 'map', hotData && hotData.params);
-        hotData = null;
+        app.go('map');
         if (firstRun) showAvatar(true);
       }).catch((e) => {
         clearTimeout(timer);
@@ -7501,10 +7501,12 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
     // Comic full-body preview on a small stage, matching how you appear in scenes and on Crate Lane.
     const draw = () => { preview.innerHTML = '<svg viewBox="-60 -190 120 200" width="132" height="220" aria-hidden="true">' + RC.townArt.defs() +
       '<ellipse cx="0" cy="2" rx="52" ry="10" fill="#7A5CC8" stroke="#1B1530" stroke-width="3"/><g class="av-fig">' + RC.townArt.comicFigure(RC.ui.comicLook(a)) + '</g></svg>'; };
+    // Locked looks use aria-disabled, not disabled, so screen readers still reach them (1.9.3).
+    const LOCK_NOTE = 'Locked looks open up as you play: finish missions, clear arcade levels and solve the Crate Lane cases.';
     const row = (label, key, options) => h('div.av-row', h('p.av-label', label), h('div.av-opts', { role: 'radiogroup', 'aria-label': label }, options.map((op) =>
-      h('button.av-opt', { type: 'button', role: 'radio', 'aria-checked': a[key] === op.v ? 'true' : 'false', 'aria-label': op.label + (op.locked ? ', locked' : ''), disabled: op.locked ? true : undefined,
+      h('button.av-opt', { type: 'button', role: 'radio', 'aria-checked': a[key] === op.v ? 'true' : 'false', 'aria-label': op.label + (op.locked ? ', locked' : ''), 'aria-disabled': op.locked ? 'true' : undefined,
         style: op.color ? { '--sw': op.color } : null,
-        onclick: (e) => { a[key] = op.v; e.currentTarget.parentNode.querySelectorAll('.av-opt').forEach((b) => b.setAttribute('aria-checked', b === e.currentTarget ? 'true' : 'false')); draw(); app.save(); } },
+        onclick: (e) => { if (op.locked) { RC.ui.toast(LOCK_NOTE); return; } a[key] = op.v; e.currentTarget.parentNode.querySelectorAll('.av-opt').forEach((b) => b.setAttribute('aria-checked', b === e.currentTarget ? 'true' : 'false')); draw(); app.save(); } },
         op.color ? h('span.sw') : op.label, op.locked ? h('small', '🔒') : null))));
     draw();
     const body = h('div.avatar-ed', preview, h('div',
@@ -7513,7 +7515,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
       row('Hair color', 'hairColor', RC.ui.HAIR_COLOR.map((c, i) => ({ v: i, color: c, label: 'Hair color ' + (i + 1) }))),
       row('Top', 'top', RC.ui.TOP.map((c, i) => ({ v: i, color: c, label: 'Top color ' + (i + 1) }))),
       row('Extra', 'accessory', RC.ui.ACCESSORIES.map((x) => ({ v: x.id, label: x.label, locked: (x.unlock && !st.progress.done[x.unlock]) || (x.unlockTown && !st.town.observed.includes(x.unlockTown)) || (x.unlockArcade && RC.arcade.doneCount(st.arcade) < x.unlockArcade) || (x.unlockCase2 && !RC.kase2.isComplete(st.case2)) }))),
-      h('p.small.muted', '🔒 Locked looks open up as you play: finish missions, clear arcade levels and solve the Crate Lane cases.')));
+      h('p.small.muted', '🔒 ' + LOCK_NOTE)));
     RC.ui.dialog({ title: first ? 'Pick your look' : 'Your look', body, wide: true,
       actions: [h('button.btn.primary', { type: 'button', onclick: () => { st.avatarChosen = true; app.saveNow(); RC.ui.closeDialog(); } }, first ? 'Let\'s go' : 'Done')],
       onClose: () => { st.avatarChosen = true; app.save(); } });
@@ -7632,6 +7634,12 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
       g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); app.go('arcade'); } });
       map.appendChild(g);
     }
+    // Bigger found-sound tap area on phones (1.9.3): a wider transparent circle sits under the places,
+    // so a place still wins any tap where the two overlap. Keyboard focus and the focus ring are unchanged.
+    const reachLayer = document.createElementNS(NS, 'g');
+    reachLayer.setAttribute('class', 'm-found-reach-layer');
+    reachLayer.setAttribute('aria-hidden', 'true');
+    map.insertBefore(reachLayer, map.querySelector('.m-place'));
     FOUND.forEach((f) => {
       const found = st.progress.found.includes(f.id);
       const g = document.createElementNS(NS, 'g');
@@ -7655,6 +7663,11 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
       g.addEventListener('click', tap);
       g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tap(); } });
       map.appendChild(g);
+      const reach = document.createElementNS(NS, 'circle');
+      reach.setAttribute('class', 'm-found-reach');
+      reach.setAttribute('cx', f.x); reach.setAttribute('cy', f.y); reach.setAttribute('r', '62');
+      reach.addEventListener('click', tap);
+      reachLayer.appendChild(reach);
     });
 
     const crew = M.MISSIONS.filter((id) => st.progress.done[id] && id !== 'festival').map((id) => RC.missions.byId[id].mentor);
@@ -8179,9 +8192,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
   RC.bus.on('audio:state', (s) => { if (s !== 'running' && tr.state === 'playing') tr.pause('interrupted'); });
 
   // ---------- Boot ----------
-  let hotData = null;
-  function start(data) {
-    hotData = data && data.screen ? data : null;
+  function start() {
     app.state = store.load();
     document.documentElement.classList.toggle('reduce-motion', app.reducedMotion());
     buildHeader();
@@ -8192,7 +8203,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
     }
     app.go('title');
   }
-  app.boot = () => { start({}); };
+  app.boot = () => { start(); };
 })(globalThis.RC || (globalThis.RC = {}));
 
 /* ---- 21-town-art.js ---- */
@@ -9051,7 +9062,14 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
     near.forEach((sp) => S.nearList.appendChild(h('li', h('button.btn.small.near-btn', { type: 'button', dataset: { spot: sp.id }, onclick: () => use(sp.id) }, sp.verb + ' ' + sp.label))));
     S.actionBtn.disabled = !near.length;
     S.actionBtn.textContent = near.length ? near[0].verb + ' ' + near[0].label : 'Look or talk';
-    if (near.length) announce('Nearby: ' + near.map((s) => s.label).join(', '));
+    // Walking past several things changed this list many times a second for screen readers (1.9.3):
+    // announce only once the list has held for a moment, and never a list that has since changed.
+    clearTimeout(S.nearTimer);
+    if (near.length) {
+      const text = 'Nearby: ' + near.map((s) => s.label).join(', ');
+      if (force) announce(text);
+      else { const s0 = S; S.nearTimer = setTimeout(() => { if (S === s0 && s0.nearIds === ids) announce(text); }, 900); }
+    }
     showReactionsNear(near);
     // Only the nearest person sways (any motion in the street drawing repaints all of it).
     const who = (near.find((sp) => sp.person) || {}).person;
