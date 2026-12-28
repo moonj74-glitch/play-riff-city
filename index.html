@@ -1792,8 +1792,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
 (function (RC) {
   'use strict';
 
-  RC.VERSION = '1.11.0';
-  RC.BUILD = '1.11.0+367400b9';
+  RC.VERSION = '1.11.1';
+  RC.BUILD = '1.11.1+f072a4a4';
 
   const util = {
     clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); },
@@ -3980,6 +3980,22 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   const loadSave = store.load;
   store.load = () => { const st = loadSave(); known = get(V2.KEY); return st; };
 
+  // Two tabs can save within the same moment, before either has seen the other (1.11.1). The browser then keeps the
+  // later one. The tab whose save was covered puts its own text in the undo slot, where "Restore previous save"
+  // finds it, and stops saving. Called a moment after another tab's save is announced.
+  const TOGETHER_MS = 2000;
+  store.keepCovered = () => {
+    if (known === undefined || store.mode !== 'normal' || Date.now() - store.lastSavedAt > TOGETHER_MS) return false;
+    const now = get(V2.KEY);
+    if (!now || now === known || readText(now, false).kind !== 'v2') return false;
+    try { set(V2.UNDO, known); } catch (e) { return false; }
+    store.mode = 'stale';
+    store.lastError = 'Riff City was saved in another tab or window at the same moment, and that save is the one kept. Reload this page to continue from there. What this page saved is not lost: Settings > Restore previous save brings it back.';
+    return true;
+  };
+  store.VENUE_MAX = VENUE_MAX;
+  store.SAVE_KEY = V2.KEY;
+
   let lastBackupAt = 0;
   // Ask the browser once to keep this site's storage (1.9.1). It may say no; nothing depends on the answer.
   let persistAsked = false;
@@ -4032,6 +4048,12 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     return true;
   };
   store.save = (state) => {
+    // After a restore or an erase, a screen of the save before may still have something to store. It must not
+    // go over the save that took its place (1.11.1).
+    if (RC.app && RC.app.state && state !== RC.app.state) {
+      store.lastError = 'Your save was replaced in the meantime, so this last change was left out.';
+      return false;
+    }
     state.updatedAt = Date.now();
     return store.write(state);
   };
@@ -8180,12 +8202,16 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     RC.bus.emit('saved', ok);
   };
   // Another tab saved, so this page stopped saving: say so until the page is reloaded (1.9.1).
-  function showStaleBanner() {
+  globalThis.addEventListener('storage', (e) => {
+    if (e.key !== store.SAVE_KEY) return;
+    setTimeout(() => { if (app.state && store.keepCovered()) { showStaleBanner(store.lastError); RC.bus.emit('saved', false); } }, 250);
+  });
+  function showStaleBanner(text) {
     if (document.getElementById('stale-banner')) return;
     const bar = document.getElementById('topbar');
     if (!bar) return;
     bar.after(h('div.notice.stale-banner', { id: 'stale-banner', role: 'alert' },
-      h('span', 'This page stopped saving because Riff City was saved in another tab or window. Reload to continue from there.'),
+      h('span', text || 'This page stopped saving because Riff City was saved in another tab or window. Reload to continue from there.'),
       h('button.btn.small.primary', { type: 'button', onclick: () => location.reload() }, 'Reload now')));
   }
   app.save = RC.util.debounce(app.saveNow, 400);
@@ -11910,7 +11936,11 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     };
   };
 
-  V.host = () => ({
+  V.host = () => {
+    // The save this visit belongs to. The studio saves once more when it closes, and tries a refused save again, so
+    // a visit can outlive a restore or an erase: it must never write into the save that took the place of its own.
+    const owner = RC.app.state;
+    return {
     // Riff City does not ask for a name, so the venue calls the player by their job.
     character: () => ({ name: 'Engineer', look: clone(st().avatar) }),
     renderFigure: (look, wear) => {
@@ -11941,12 +11971,17 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       stems: V.stems,
     },
     venue: {
-      load: (id) => (st().venues[id] ? clone(st().venues[id]) : null),
+      load: (id) => (owner.venues[id] ? clone(owner.venues[id]) : null),
       // Resolves only after the browser accepted the whole city save; on failure the venue keeps
       // its progress in this tab and says so.
       save: (id, slice) => {
-        st().venues[id] = clone(slice);
-        const ok = RC.store.save(st());
+        if (RC.app.state !== owner) return Promise.resolve({ ok: false, superseded: true, reason: 'your Riff City save was replaced after this change' });
+        // A larger record would be stored and then left out when the save is read again, so it is refused in time.
+        if (JSON.stringify(slice).length > RC.store.VENUE_MAX) {
+          return Promise.resolve({ ok: false, reason: 'the studio library is too large for the city save', help: 'Remove a mix in the Lounge, then save again.' });
+        }
+        owner.venues[id] = clone(slice);
+        const ok = RC.store.save(owner);
         RC.bus.emit('saved', ok);
         return Promise.resolve(ok ? { ok: true } : { ok: false, reason: RC.store.lastError || RC.store.status() || 'storage refused the write' });
       },
@@ -11955,7 +11990,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     text: {
       wardrobe: 'Studio gear is yours to keep. You wear it here in the studio; on the Riff City map you keep the look you chose there.',
     },
-  });
+    };
+  };
 
   V.show = () => {
     const el = h('section.venue-studio');
@@ -12113,6 +12149,14 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     return { v: 1, createdAt: now, room: 'lyrics', seed: 1, groove, song, back: null };
   };
 
+  // A record, or a song in it, from a later Riff City. It is left exactly as it is: opening it here would lose what
+  // this version does not know.
+  V.newer = (rec) => {
+    const later = (v, mine) => (typeof v === 'number' || typeof v === 'string') && Number(v) > mine;
+    if (!isObj(rec)) return false;
+    return later(rec.v, 1) || [rec.song, isObj(rec.back) ? rec.back.song : null].some((s) => isObj(s) && later(s.schema, SWH().Store.SCHEMA));
+  };
+
   // A stored record, checked field by field (it comes back from storage). null when unusable.
   V.check = (rec) => {
     if (!isObj(rec) || rec.v !== 1) return null;
@@ -12197,6 +12241,13 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     };
     const head = (title, sub) => h('div.rig-head', h('span.rig-name', title), h('span.rig-sub', sub));
     const exit = h('button.btn', { type: 'button', id: 'swh-exit', onclick: () => app.go('map') }, '← Map');
+
+    function newer() {
+      el.replaceChildren(h('div.swh-wrap',
+        h('h2', 'Songwriting House'),
+        h('p.notice', { id: 'swh-newer', role: 'status' }, 'The song in here was saved by a newer version of Riff City. This version cannot open it, so it is kept exactly as it is. Reload the page to get the newest version.'),
+        h('div.row-gap', exit)));
+    }
 
     function lobby() {
       el.replaceChildren(h('div.swh-wrap',
@@ -12314,7 +12365,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       select(rec.room);
     }
 
-    if (rec) rooms(); else lobby();
+    if (V.newer(st.venues[V.ID])) newer(); else if (rec) rooms(); else lobby();
   };
 
   // Studio > Share: the song that came back, to listen to. Nothing in the Studio song changes.
