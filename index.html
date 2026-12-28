@@ -1336,7 +1336,7 @@ button.crew-member:hover, button.crew-member:focus-visible { background: color-m
 
 @media (max-width: 900px) {
   .its-job-grid { grid-template-columns: minmax(0, 1fr); }
-  .its-side { position: static; max-height: none; order: -1; }
+  .its-side { position: static; max-height: none; }
   .its-two-mixes { grid-template-columns: minmax(0, 1fr); }
   .its-mic-layout { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1792,8 +1792,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
 (function (RC) {
   'use strict';
 
-  RC.VERSION = '1.11.1';
-  RC.BUILD = '1.11.1+f072a4a4';
+  RC.VERSION = '1.11.2';
+  RC.BUILD = '1.11.2+9a8bd640';
 
   const util = {
     clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); },
@@ -3651,7 +3651,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   const { clone } = RC.util;
 
   const V1 = { KEY: 'riffcity.save.v1', BACKUP: 'riffcity.backup.v1', CORRUPT: 'riffcity.corrupt.v1' };
-  const V2 = { KEY: 'riffcity.save.v2', BACKUP: 'riffcity.backup.v2', RECOVERY: 'riffcity.recovery.v2', MIGRATION: 'riffcity.migration.v2', STARTED: 'riffcity.v2.started', UNDO: 'riffcity.undo.v2' };
+  const V2 = { KEY: 'riffcity.save.v2', BACKUP: 'riffcity.backup.v2', RECOVERY: 'riffcity.recovery.v2', MIGRATION: 'riffcity.migration.v2', STARTED: 'riffcity.v2.started', UNDO: 'riffcity.undo.v2', COVERED: 'riffcity.covered.v2' };
   const CODE1 = 'RIFFCITY1:';
   const CODE2 = 'RIFFCITY2:';
   const MIGRATION_SLOTS = M.SCHEMA - 1; // One bounded slot for v1 plus each earlier v2 schema.
@@ -3852,12 +3852,17 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   const set = (k, v) => { ls().setItem(k, v); };
   store.probe = () => {
     const s = ls();
+    store.full = false;
     if (!s) { store.available = false; return false; }
     try {
       s.setItem('riffcity.probe', '1');
       s.removeItem('riffcity.probe');
       store.available = true;
-    } catch (e) { store.available = false; }
+    } catch (e) {
+      // No room is not the same as blocked: a save already here must still open (1.11.2).
+      store.full = [V2.KEY, V2.BACKUP, V2.UNDO].some((k) => get(k) !== null);
+      store.available = store.full;
+    }
     return store.available;
   };
   store.canWrite = () => store.available && store.mode === 'normal';
@@ -3978,18 +3983,40 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   // made by another tab of this version in the meantime is never overwritten (1.8.1).
   let known;
   const loadSave = store.load;
-  store.load = () => { const st = loadSave(); known = get(V2.KEY); return st; };
+  store.load = () => {
+    const st = loadSave();
+    known = get(V2.KEY);
+    if (store.full && !store.notice) store.notice = 'Your progress is here, but this browser\'s storage is full, so new progress may not be saved. Make some room, or download a backup in Settings.';
+    return st;
+  };
 
   // Two tabs can save within the same moment, before either has seen the other (1.11.1). The browser then keeps the
   // later one. The tab whose save was covered puts its own text in the undo slot, where "Restore previous save"
   // finds it, and stops saving. Called a moment after another tab's save is announced.
+  // The slot holds one. A covered save already waiting there is never replaced by another, and a full browser may
+  // refuse it: then the page still holds its own, and store.uncopied tells it to offer that to the player (1.11.2).
   const TOGETHER_MS = 2000;
   store.keepCovered = () => {
     if (known === undefined || store.mode !== 'normal' || Date.now() - store.lastSavedAt > TOGETHER_MS) return false;
     const now = get(V2.KEY);
     if (!now || now === known || readText(now, false).kind !== 'v2') return false;
-    try { set(V2.UNDO, known); } catch (e) { return false; }
+    return setAside(known);
+  };
+  const mark = (t) => { let n = 7; for (let i = 0; i < t.length; i++) n = (n * 31 + t.charCodeAt(i)) | 0; return t.length + ':' + n; };
+  const setAside = (text) => {
     store.mode = 'stale';
+    store.uncopied = false;
+    const waiting = get(V2.UNDO);
+    let kept = false;
+    if (!waiting || waiting === text || get(V2.COVERED) !== mark(waiting)) {
+      try { set(V2.UNDO, text); kept = true; } catch (e) { /* no room */ }
+      if (kept) try { set(V2.COVERED, mark(text)); } catch (e) { /* only protects it from a third tab */ }
+    }
+    if (!kept) {
+      store.uncopied = true;
+      store.lastError = 'Riff City was saved in another tab or window at the same moment, and that save is the one kept. There was no room to keep what this page saved. Copy its save code before you reload: Settings can restore it.';
+      return true;
+    }
     store.lastError = 'Riff City was saved in another tab or window at the same moment, and that save is the one kept. Reload this page to continue from there. What this page saved is not lost: Settings > Restore previous save brings it back.';
     return true;
   };
@@ -4028,13 +4055,23 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         try { raw = JSON.parse(prev); } catch (e) { raw = null; }
         if (classify(raw) === 'future') { store.mode = 'future'; store.lastError = store.status(); return false; }
       }
-      if (known !== undefined && prev !== known) { store.mode = 'stale'; store.lastError = store.status(); return false; }
+      if (known !== undefined && prev !== known) {
+        // Covered a moment ago, and the player went on before the page heard of it.
+        if (prev && Date.now() - store.lastSavedAt <= TOGETHER_MS && readText(prev, false).kind === 'v2') { setAside(text); return false; }
+        store.mode = 'stale'; store.lastError = store.status(); return false;
+      }
       // Keep a rolling backup of the previous good save, refreshed at most once a minute.
       // Only a save that can be read is worth keeping there, and a full browser must not stop the save itself.
       if (prev && prev !== text && Date.now() - lastBackupAt > 60000 && readText(prev, false).kind === 'v2') {
         try { set(V2.BACKUP, prev); lastBackupAt = Date.now(); } catch (e) { /* no room for a second copy: the main save comes first */ }
       }
-      set(V2.KEY, text);
+      try { set(V2.KEY, text); } catch (e) {
+        // No room. When the two older copies are the same, one of them can go.
+        const copy = get(V2.BACKUP);
+        if (!copy || copy !== get(V2.UNDO)) throw e;
+        ls().removeItem(V2.BACKUP);
+        try { set(V2.KEY, text); } catch (e2) { try { set(V2.BACKUP, copy); } catch (e3) { /* the undo slot has it */ } throw e2; }
+      }
       known = text;
       store.lastSavedAt = Date.now();
       store.lastError = '';
@@ -4060,8 +4097,20 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   // Copy the current save aside before a risky change. Returns true on success. The copy also goes
   // to the undo slot, which the once-a-minute rolling backup never overwrites (1.8.1), so
   // "Restore previous save" still undoes the change later.
+  // If the change is then refused, putBack() returns the copies that were there before (1.11.2).
+  let before = null;
+  const slots = () => [V2.BACKUP, V2.UNDO];
+  store.putBack = () => {
+    if (!before) return;
+    const old = before; before = null;
+    slots().forEach((k) => { try { ls().removeItem(k); } catch (e) { /* nothing to free */ } });
+    // The undo copy first: it is the one "Restore previous save" uses.
+    slots().reverse().forEach((k) => { if (old[k] !== null) try { set(k, old[k]); } catch (e) { /* it was there a moment ago */ } });
+  };
   store.backupBeforeRisk = (state) => {
     if (!store.canWrite()) return false;
+    before = {};
+    slots().forEach((k) => { before[k] = get(k); });
     try {
       const now = get(V2.KEY);
       const copy = now && readText(now, false).kind === 'v2' ? now : JSON.stringify(state);
@@ -4069,7 +4118,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       set(V2.UNDO, copy);
       lastBackupAt = Date.now();
       return true;
-    } catch (e) { return false; }
+    } catch (e) { store.putBack(); return false; }
   };
   // The previous save: the undo copy from the last risky change if there is one, else the rolling backup.
   const previousText = () => [get(V2.UNDO), get(V2.BACKUP)].find((t) => t && readText(t, false).kind === 'v2') || null;
@@ -8198,7 +8247,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         saveWarning.textContent = store.lastError;
       }
     }
-    if (!ok && store.mode === 'stale') showStaleBanner();
+    if (!ok && store.mode === 'stale') showStaleBanner(store.uncopied || /same moment/.test(store.lastError) ? store.lastError : '');
     RC.bus.emit('saved', ok);
   };
   // Another tab saved, so this page stopped saving: say so until the page is reloaded (1.9.1).
@@ -8207,12 +8256,14 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     setTimeout(() => { if (app.state && store.keepCovered()) { showStaleBanner(store.lastError); RC.bus.emit('saved', false); } }, 250);
   });
   function showStaleBanner(text) {
-    if (document.getElementById('stale-banner')) return;
+    const old = document.getElementById('stale-banner');
+    if (old) { if (!store.uncopied || old.dataset.uncopied) return; old.remove(); }
     const bar = document.getElementById('topbar');
     if (!bar) return;
-    bar.after(h('div.notice.stale-banner', { id: 'stale-banner', role: 'alert' },
+    bar.after(h('div.notice.stale-banner', { id: 'stale-banner', role: 'alert', 'data-uncopied': store.uncopied ? '1' : null },
       h('span', text || 'This page stopped saving because Riff City was saved in another tab or window. Reload to continue from there.'),
-      h('button.btn.small.primary', { type: 'button', onclick: () => location.reload() }, 'Reload now')));
+      store.uncopied ? h('button.btn.small.primary', { type: 'button', onclick: app.copySaveCode }, 'Copy save code') : null,
+      h('button.btn.small' + (store.uncopied ? '' : '.primary'), { type: 'button', onclick: () => location.reload() }, 'Reload now')));
   }
   app.save = RC.util.debounce(app.saveNow, 400);
   // After the music is swapped (restore, song import, erase), beat loops must use the new kick sounds.
@@ -8901,9 +8952,17 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       RC.ui.toast('Riff City could not keep a copy of your current save, so nothing was replaced.', 'warn');
       return false;
     }
+    const current = app.state, could = store.canWrite();
     app.state = next;
-    app.applySettings();
     const saved = store.save(app.state);
+    if (!saved && could) {
+      // Refused: the save on this device is still the one from before, so the page and the kept copies stay with it too.
+      app.state = current;
+      store.putBack();
+      RC.ui.toast('That save could not be put in place, because this browser has no room for it or refused it. Nothing was replaced: your progress and your previous save are as they were.', 'warn');
+      return false;
+    }
+    app.applySettings();
     resyncKicks();
     RC.ui.toast(saved ? opts.done : opts.done + ' It is not saved on this device yet. ' + store.status(), saved ? '' : 'warn');
     app.go('map');
@@ -11936,11 +11995,17 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     };
   };
 
+  // Counts the saves put in place of one another in this page (a restore, an erase). The studio compares it, so work
+  // it still holds belongs to one save only.
+  let generation = 0, lastOwner = null;
   V.host = () => {
     // The save this visit belongs to. The studio saves once more when it closes, and tries a refused save again, so
     // a visit can outlive a restore or an erase: it must never write into the save that took the place of its own.
     const owner = RC.app.state;
+    if (owner !== lastOwner) { lastOwner = owner; generation++; }
     return {
+    id: 'riff-city',
+    generation,
     // Riff City does not ask for a name, so the venue calls the player by their job.
     character: () => ({ name: 'Engineer', look: clone(st().avatar) }),
     renderFigure: (look, wear) => {
@@ -16215,7 +16280,12 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
           if (!damagedRecord(raw)) carryUnknown(stored, raw);
           map[copy.id] = stored;
         });
-        if (ok) { wroteHere[copy.id] = revisionOf(stored); basis.set(song, wroteHere[copy.id]); return true; }
+        if (ok) {
+          wroteHere[copy.id] = revisionOf(stored);
+          basis.set(song, wroteHere[copy.id]);
+          if (!temporary && this.onStored) this.onStored(copy.id, song);
+          return true;
+        }
         this.lastKept = null;
         if (!songs[copy.id] || !songs[copy.id].flags.saved) copy.flags.saved = false;
         basis.set(copy, base);
@@ -16274,6 +16344,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       },
       /* The player chose to drop a refused edit. What is stored is not touched. */
       discardUnsaved: function (id) {
+        if (this.onStored) this.onStored(id);
         delete unsaved[id];
         delete songs[id];
         this.reload();
@@ -16295,6 +16366,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         });
         if (!ok && waiting) unsaved[id] = waiting;
         if (ok) delete wroteHere[id];
+        if (ok && this.onStored) this.onStored(id);
         if (this.lastRemoveError) this.reload();
         return ok;
       },
@@ -16527,7 +16599,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   'use strict';
   const S = RC.studio = RC.studio || {};
 
-  S.VERSION = '0.11.6'; // sw.js names its cache after this; tests/identity.js holds them together
+  S.VERSION = '0.11.7'; // sw.js names its cache after this; tests/identity.js holds them together
   S.BUILD = '0.11.0-draft-standalone';
   S.SAVE_V = 1; // version of the venue's own save slice (venues.studio)
 
@@ -17742,6 +17814,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   S.text = (k) => (S.host && S.host.text && S.host.text[k]) || TEXT[k];
 
   let soundWatch = null, offAudioState = null, soundArmed = false;
+  let disposeMount = null, volTimer = 0, consoleOwner = null;
   let lastConfirmedSave = null;
   let pendingSave = null;
   let mounted = false;
@@ -17777,7 +17850,13 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   S.retryUnsaved = (host) => {
     const kept = S.unsavedFor(host);
     if (!kept) return Promise.resolve({ ok: true, nothing: true });
-    saving = saving.then(() => host.venue.save('studio', S.util.clone(kept.snapshot))).then((r) => {
+    const venue = host.venue, write = venue.save;
+    saving = saving.then(() => {
+      if (host.venue !== venue || venue.save !== write || S.unsavedFor(host) !== kept ||
+          inFlight.some(e => samePlace(e, kept) && e.seq > kept.seq))
+        return { ok: false, reason: 'the record or pending change has changed' };
+      return write.call(venue, 'studio', S.util.clone(kept.snapshot));
+    }).then((r) => {
       if (r && r.ok) dropKept((k) => samePlace(k, kept) && k.seq <= kept.seq);
       return r || { ok: false, reason: 'storage refused the write' };
     }).catch((e) => ({ ok: false, reason: e.message }));
@@ -17787,6 +17866,10 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   S.mount = (el, host) => {
     if (mounted) S.unmount(); // a second mount ends the first visit properly, saving it to its own host
     S.host = host;
+    if (S.console8 && (!consoleOwner || !sameRecord(consoleOwner, host))) {
+      S.console8.resetDraft();
+      consoleOwner = { host, hostId: orNull(host.id), generation: orNull(host.generation) };
+    }
     S.readOnly = null; // belongs to one mounted save; a later mount decides again
     visit++;
     latest = null; adopted = null;
@@ -17828,8 +17911,11 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     root.classList.toggle('assist', S.slice.settings.assist);
     const bar = root.appendChild(topBar());
     // The bar stays on screen, so whatever the keyboard reaches must stop below it, not under it. Its height changes with the window.
-    const keepBelow = () => { document.documentElement.style.scrollPaddingTop = bar.isConnected ? (bar.offsetHeight + 10) + 'px' : ''; };
-    if (window.ResizeObserver) new ResizeObserver(keepBelow).observe(bar);
+    const own = visit, active = () => mounted && visit === own;
+    const style = document.documentElement.style, priorPadding = style.scrollPaddingTop;
+    const keepBelow = () => { if (active() && bar.isConnected) style.scrollPaddingTop = (bar.offsetHeight + 10) + 'px'; };
+    const ro = window.ResizeObserver ? new ResizeObserver(keepBelow) : null;
+    if (ro) ro.observe(bar);
     keepBelow();
     root.appendChild(rack());
     main = h('main.its-main', { id: 'its-main' });
@@ -17837,19 +17923,31 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     root.appendChild(h('div.its-toasts', { id: 'its-toasts', 'aria-live': 'polite' }));
     if (!raf) raf = requestAnimationFrame(tick);
     // The first tap anywhere starts the audio engine, so sounds can be prepared before Play is pressed.
-    root.addEventListener('pointerdown', () => A.start(), { once: true, capture: true });
+    let recovery, notice, retry;
+    const wake = () => { if (active()) A.start(); };
+    const rearm = () => { if (active()) { soundArmed = false; wake(); } };
+    el.addEventListener('pointerdown', wake, { once: true, capture: true });
+    disposeMount = () => {
+      [recovery, notice, retry, volTimer].forEach(id => clearTimeout(id));
+      el.removeEventListener('pointerdown', wake, true);
+      el.removeEventListener('touchend', wake, true);
+      el.removeEventListener('pointerdown', rearm, true);
+      if (ro) ro.disconnect();
+      style.scrollPaddingTop = priorPadding;
+    };
     // iPhone: a call, Siri or switching apps can pause the sound engine ('interrupted'). When the page is
     // back, try to resume; if the browser wants a tap first, ask for one and resume on the next tap.
     if (soundWatch) document.removeEventListener('visibilitychange', soundWatch);
     if (offAudioState) offAudioState();
     soundWatch = () => {
-      if (document.hidden || !A.ctx || A.running() || !root) return;
+      if (!active() || document.hidden || !A.ctx || A.running()) return;
       A.resume();
-      setTimeout(() => {
-        if (document.hidden || A.running() || !root || soundArmed) return;
+      clearTimeout(recovery);
+      recovery = setTimeout(() => {
+        if (!active() || document.hidden || A.running() || soundArmed) return;
         soundArmed = true;
         ui.toast('Tap anywhere to turn the sound back on.');
-        root.addEventListener('pointerdown', () => { soundArmed = false; A.start(); }, { once: true, capture: true });
+        el.addEventListener('pointerdown', rearm, { once: true, capture: true });
       }, 300);
     };
     document.addEventListener('visibilitychange', soundWatch);
@@ -17858,18 +17956,19 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     playKey = onPlayKey;
     document.addEventListener('keydown', playKey);
     // Older iOS Safari (<13) has no Pointer Events; touchend covers the first tap there.
-    root.addEventListener('touchend', () => A.start(), { once: true, capture: true, passive: true });
+    el.addEventListener('touchend', wake, { once: true, capture: true, passive: true });
     // Fast close: flush changed studio data only while the venue is mounted.
     window.addEventListener('pagehide', onPageHide);
-    if (note) setTimeout(() => ui.toast(note, 'warn'), 50);
+    if (note) notice = setTimeout(() => { if (active()) ui.toast(note, 'warn'); }, 50);
     S.go('lobby');
     if (waiting) setStatus('saving');
     else if (start) {
-      setTimeout(() => ui.toast('Your last studio change had not been saved. It is back on screen and is being saved now.', 'warn'), 50);
+      retry = setTimeout(() => { if (active()) ui.toast('Your last studio change had not been saved. It is back on screen and is being saved now.', 'warn'); }, 50);
       S.persist();
     } else if (S.firstVisit && !S.readOnly) S.persist();
   };
   S.unmount = () => {
+    if (disposeMount) { disposeMount(); disposeMount = null; }
     if (playKey) { document.removeEventListener('keydown', playKey); playKey = null; }
     if (soundWatch) { document.removeEventListener('visibilitychange', soundWatch); soundWatch = null; }
     if (offAudioState) { offAudioState(); offAudioState = null; }
@@ -17994,6 +18093,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   }
   ui.live = (fn) => { screenFns.add(fn); return () => screenFns.delete(fn); };
   function leaveScreen() {
+    S.current = null;
     A.stopAll();
     screenFns = new Set();
     screenCleanup.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
@@ -18001,6 +18101,12 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     ui.closeDialog();
   }
   ui.onLeave = (fn) => screenCleanup.push(fn);
+  // One replaceable deadline per indicator, owned by its screen.
+  ui.deadline = (fn, ms) => {
+    let timer;
+    ui.onLeave(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); timer = setTimeout(fn, ms); };
+  };
 
   // ---------------------------------------------------------------------------
   // Navigation
@@ -18023,7 +18129,6 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     statusEl = h('span.its-status', { id: 'its-save-status', role: 'status' }, '');
     const vol = h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.round(A.listenVolume * 100), id: 'its-listen-vol', 'aria-describedby': 'its-listen-note' });
     const volOut = h('output', { for: 'its-listen-vol' }, Math.round(A.listenVolume * 100) + '%');
-    let volTimer = 0;
     vol.addEventListener('input', () => {
       A.setListenVolume(vol.value / 100);
       volOut.textContent = vol.value + '%';
@@ -18548,7 +18653,14 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     const narrow = globalThis.matchMedia ? globalThis.matchMedia('(max-width: 900px)') : null;
     // Scene jobs guide the player in the picture (Benny points), so their checklist folds on phones too.
     const firstEver = id === 'first' && !rec.plays && !def.scene;
-    const fitSide = () => { if (!narrow || !narrow.matches) side.open = true; };
+    // On a narrow screen the checklist stands above the job, in the page as well, so the keyboard goes down the screen (0.11.7).
+    const fitSide = () => {
+      if (!narrow || !narrow.matches) side.open = true;
+      if (!side.isConnected) return;
+      const held = [stage, side].map((x) => (x.contains(document.activeElement) ? document.activeElement : null)).find(Boolean);
+      if (narrow && narrow.matches) stage.before(side); else stage.after(side);
+      if (held && document.activeElement !== held) held.focus();
+    };
     if (narrow && narrow.matches && !firstEver) side.open = false;
     if (narrow) { narrow.addEventListener('change', fitSide); ui.onLeave(() => narrow.removeEventListener('change', fitSide)); }
     side.addEventListener('toggle', () => { if (narrow && !narrow.matches && !side.open) side.open = true; });
@@ -18572,6 +18684,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         ui.say(artistId, '“' + (def.requestFor ? def.requestFor(variant) : def.request) + '”', { talkback: true })),
       h('div.its-job-grid', stage, side), floatWrap,
       backNav(h('button.btn', { onclick: () => S.go('room', def.room) }, '← ' + S.ROOMS[def.room].name))));
+    fitSide();
 
     const api = {
       el: stage, variant, def, artist, rec,
@@ -18592,6 +18705,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       finish,
     };
     function finish(extra) {
+      const screen = S.current;
       A.stopAll();
       if (def.onFinish) def.onFinish(api);
       const before = S.save.rank(sl).index;
@@ -18599,7 +18713,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       const after = S.save.rank(sl);
       if (after.index > before) res.promoted = after.title;
       res.showcaseNow = after.showcase && res.first && S.ACTIVITY_IDS.filter((j) => sl.jobs[j] && sl.jobs[j].done).length === 12;
-      S.persist().then(() => S.go('done', { id, res, variant }));
+      S.persist().then(() => { if (S.current === screen) S.go('done', { id, res, variant }); });
     }
     def.mount(api);
   };
@@ -18609,7 +18723,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     const def = S.jobs[id];
     const wear = res.got.filter((r) => S.REWARDS[r] && S.REWARDS[r].kind === 'wearable');
     A.sfx('wrap');
-    if (res.got.length) setTimeout(() => A.sfx('reward'), 450);
+    if (res.got.length) ui.deadline(() => A.sfx('reward'), 450)();
     const burst = svg(`<svg class="its-burst" viewBox="0 0 200 120" aria-hidden="true">${Array.from({ length: 18 }, (_, k) => { const a = (k / 18) * Math.PI * 2, r = 40 + (k % 3) * 14; return `<circle cx="${(100 + Math.cos(a) * r).toFixed(1)}" cy="${(60 + Math.sin(a) * r * 0.55).toFixed(1)}" r="${3 + (k % 3)}" fill="${['#FFD166', '#FF5FAB', '#3AD4A9', '#8099FF'][k % 4]}" style="animation-delay:${(k % 6) * 60}ms"/>`; }).join('')}</svg>`);
     el.appendChild(burst);
     el.appendChild(h('section.its-done-screen',
@@ -18681,11 +18795,12 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     let suppressClick = false;
     let drag = null;
     function startDrag(e, id, b) {
+      if (drag) return;
       if (e.button !== undefined && e.button !== 0) return;
       drag = { id, x0: e.clientX, y0: e.clientY, moving: false, pid: e.pointerId };
       try { b.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
       const move = (ev) => {
-        if (!drag) return;
+        if (!drag || ev.pointerId !== drag.pid) return;
         if (!drag.moving && Math.hypot(ev.clientX - drag.x0, ev.clientY - drag.y0) < 8) return;
         if (!drag.moving) { drag.moving = true; selected = id; refresh(); status.textContent = 'Carrying the ' + byId(id).label + ' cable — drop it on a matching ' + kit.TYPES[byId(id).type].shape + ' input.'; }
         ev.preventDefault();
@@ -18696,9 +18811,14 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (t) t.classList.add('over');
       };
       const up = (ev) => {
+        if (!drag || ev.pointerId !== drag.pid) return;
+        b.removeEventListener('lostpointercapture', up);
         b.removeEventListener('pointermove', move); b.removeEventListener('pointerup', up); b.removeEventListener('pointercancel', up);
         const d = drag; drag = null;
         Object.values(jackEls).forEach((x) => x.classList.remove('over'));
+        if (ev.type !== 'pointerup') {
+          selected = null; refresh(); status.textContent = 'Drag cancelled.'; return;
+        }
         if (!d || !d.moving) return;
         suppressClick = true;
         setTimeout(() => { suppressClick = false; }, 400);
@@ -18709,6 +18829,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         else { selected = null; refresh(); status.textContent = 'Dropped. Pick up a cable and let go over a matching input.'; }
       };
       b.addEventListener('pointermove', move); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+      b.addEventListener('lostpointercapture', up);
     }
     function drawDrag(cx, cy) {
       requestAnimationFrame(() => {
@@ -19073,6 +19194,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     stageSvg.setAttribute('aria-label', 'The studio. Left and right arrows walk between the booth, the patch wall and the recorder; Enter uses what is there.');
     const eng = stageSvg.querySelector('.its-w-eng');
     const pointer = stageSvg.querySelector('.its-w-point');
+    const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
 
     // ---------- people talking ----------
     const bubble = h('p.its-w-bubble', { 'aria-live': 'polite' }, h('b', first + ': '), h('span', '“' + cfg.line + '”'));
@@ -19146,7 +19268,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         stBtns[t.station].classList.add('its-pulse');
         pointer.setAttribute('transform', `translate(${{ booth: 150, patch: 473, rec: 710 }[t.station]} ${{ booth: 120, patch: 150, rec: 180 }[t.station]})`);
         pointer.setAttribute('opacity', '1');
-        setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+        hideHint();
       }
     } }, '💬 Benny, what should I look at?');
 
@@ -19264,6 +19386,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     stageSvg.setAttribute('aria-label', 'The signal path. Left and right arrows walk from the source to the output; Enter listens at the stage you are standing at.');
     const eng = stageSvg.querySelector('.its-w-eng');
     const pointer = stageSvg.querySelector('.its-w-point');
+    const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
     const tagFlag = stageSvg.querySelector('.its-t-tag');
     const plug = stageSvg.querySelector('[data-scenefix="cable"]');
     const lever = stageSvg.querySelector('.its-t-lever');
@@ -19350,7 +19473,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         stBtns[t.station].classList.add('its-pulse');
         pointer.setAttribute('transform', `translate(${OBJ_X[t.station]} ${POINT_Y[t.station]})`);
         pointer.setAttribute('opacity', '1');
-        setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+        hideHint();
       }
     } }, '💬 Benny, what should I look at?');
 
@@ -19469,11 +19592,21 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
 
       // Fingerprint of the recorded take (offline render of the recorder feed only), shown at the recorder.
       const fpOut = h('p.its-fingerprint', { id: 'its-fp', 'aria-live': 'polite' }, 'Take fingerprint: measuring…');
-      let baseFp = null;
+      let seq = 0;
+      const screen = S.current;
+      const failed = () => { fpOut.textContent = 'Could not measure the take. Try again.'; };
       async function fingerprint() { const buf = await A.render(build(true), A.data('juniper', 44100, A.lib.juniper).length / 44100, 44100); return A.fingerprint(buf); }
-      fingerprint().then((fp) => { baseFp = fp; fpOut.textContent = 'Take fingerprint before any repair: ' + fp.slice(0, 12); });
+      const baseline = fingerprint().catch(() => null);
+      baseline.then(fp => {
+        if (screen !== S.current || seq) return;
+        if (fp === null) failed();
+        else fpOut.textContent = 'Take fingerprint before any repair: ' + fp.slice(0, 12);
+      });
       async function checkSame() {
-        const fp = await fingerprint();
+        const mine = ++seq;
+        const [baseFp, fp] = await Promise.all([baseline, fingerprint().catch(() => null)]);
+        if (screen !== S.current || mine !== seq) return;
+        if (baseFp === null || fp === null) { failed(); api.goal('same', false); return; }
         const same = fp === baseFp;
         fpOut.textContent = 'Take fingerprint now: ' + fp.slice(0, 12) + (same ? ' — identical ✓ The recording didn\'t change.' : ' — different! The recorder feed was changed.');
         fpOut.classList.toggle('bad', !same);
@@ -20151,6 +20284,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       const rings = stage.querySelector('.rr-rings');
       const bounce = stage.querySelector('.rr-bounce');
       const pointer = stage.querySelector('.its-w-point');
+      const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
       function drawRoom() {
         const sx = SEATS[st.pos].x;
         marcos.style.transform = `translateX(${sx}px)`;
@@ -20192,6 +20326,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (line) say(line);
         if (at !== 'rec') showPanel(at);
       }
+      const clearRecording = ui.deadline(() => stage.classList.remove('recording'), 2500);
       function recordTake() {
         const snap = Object.assign({}, st);
         const n = takes.length + 1;
@@ -20202,7 +20337,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (n === 1 || !isFixed) api.goal('before');
         if (isFixed && n > 1) api.goal('after');
         p.play(build(snap));
-        stage.classList.add('recording'); setTimeout(() => stage.classList.remove('recording'), 2500);
+        stage.classList.add('recording'); clearRecording();
         renderTakes();
         fb.textContent = 'Take ' + n + ' recorded: ' + desc(snap) + '.';
         say(isFixed && n === 1 ? 'That one felt clean — you fixed the room before making a baseline. That take is your reference now. Record one more and play them side by side.'
@@ -20291,7 +20426,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
           stBtns[t.station].classList.add('its-pulse');
           pointer.setAttribute('transform', `translate(${{ window: 59, ac: 302, middle: 430, blankets: 590, wall: 710, rec: 850 }[t.station]} ${t.station === 'ac' ? 140 : 150})`);
           pointer.setAttribute('opacity', '1');
-          setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+          hideHint();
         }
       } }, '💬 Benny, what should I look at?');
       ui.live(() => stage.classList.toggle('rolling', p.playing));
@@ -20383,6 +20518,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         <g class="its-w-point" opacity="0"><circle r="34" fill="none" stroke="#FFD166" stroke-width="5" stroke-dasharray="8 6"/><path d="M0 -60 L-10 -44 L10 -44Z" fill="#FFD166"/></g>
       </svg>`);
       const pointer = stage.querySelector('.its-w-point');
+      const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
       const head = stage.querySelector('.tt-head');
       const peaks = {};
       const wavePath = (n, upTo) => {
@@ -20582,7 +20718,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (t.at) {
           pointer.setAttribute('transform', `translate(${t.at[0].toFixed(0)} ${t.at[1].toFixed(0)})`);
           pointer.setAttribute('opacity', '1');
-          setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+          hideHint();
         }
       } }, '💬 Benny, what should I look at?');
 
@@ -20706,6 +20842,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       </svg>`);
       const eng = stage.querySelector('.its-w-eng');
       const pointer = stage.querySelector('.its-w-point');
+      const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
       function drawRoom(kept, more) {
         PARTS.forEach(([id], i) => {
           stage.querySelector(`.hl-fader[data-ch="${id}"]`).setAttribute('transform', `translate(0 ${(270 - lvl(rec[id]) * 120).toFixed(1)})`);
@@ -20811,7 +20948,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
           stBtns[t.station].classList.add('its-pulse');
           pointer.setAttribute('transform', `translate(${{ speakers: 110, desk: 364, cue: 590, booth: 787 }[t.station]} 170)`);
           pointer.setAttribute('opacity', '1');
-          setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+          hideHint();
         }
       } }, '💬 Benny, what should I look at?');
       ui.live(() => stage.classList.toggle('rolling', p.playing));
@@ -21259,6 +21396,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         <g class="its-w-point" opacity="0"><circle r="34" fill="none" stroke="#FFD166" stroke-width="5" stroke-dasharray="8 6"/><path d="M0 -60 L-10 -44 L10 -44Z" fill="#FFD166"/></g>
       </svg>`);
       const pointer = stage.querySelector('.its-w-point');
+      const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
       const handle = stage.querySelector('.mr-handle');
       let sel = 'gtr';
       // Each part's natural energy across the five bands, before level and EQ.
@@ -21407,7 +21545,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (t.at) {
           pointer.setAttribute('transform', `translate(${t.at[0].toFixed(0)} ${t.at[1].toFixed(0)})`);
           pointer.setAttribute('opacity', '1');
-          setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+          hideHint();
         }
       } }, '💬 Benny, what should I look at?');
 
@@ -21574,6 +21712,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         <g class="its-w-point" opacity="0"><circle r="34" fill="none" stroke="#FFD166" stroke-width="5" stroke-dasharray="8 6"/><path d="M0 -60 L-10 -44 L10 -44Z" fill="#FFD166"/></g>
       </svg>`);
       const pointer = stage.querySelector('.its-w-point');
+      const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
       const shapePath = () => {
         const r = rightX(); const t = topY(); const k = kind();
         if (k === 'cathedral') { const mid = (LW + r) / 2; return `M${LW} ${FLOOR} V${t + 50} Q${LW} ${t + 10} ${mid} ${t - 20} Q${r} ${t + 10} ${r} ${t + 50} V${FLOOR} Z`; }
@@ -21680,7 +21819,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (t.at) {
           pointer.setAttribute('transform', `translate(${t.at[0].toFixed(0)} ${t.at[1].toFixed(0)})`);
           pointer.setAttribute('opacity', '1');
-          setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+          hideHint();
         }
       } }, '💬 Benny, what should I look at?');
 
@@ -21814,6 +21953,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         <g class="its-w-point" opacity="0"><circle r="34" fill="none" stroke="#FFD166" stroke-width="5" stroke-dasharray="8 6"/><path d="M0 -60 L-10 -44 L10 -44Z" fill="#FFD166"/></g>
       </svg>`);
       const pointer = stage.querySelector('.its-w-point');
+      const hideHint = ui.deadline(() => pointer.setAttribute('opacity', '0'), 3500);
       const q = (s) => stage.querySelector(s);
       let model = S.echoModel(st.time, st.feedback, st.mix);
       function drawScene() {
@@ -21929,7 +22069,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (t.at) {
           pointer.setAttribute('transform', `translate(${t.at[0].toFixed(0)} ${t.at[1].toFixed(0)})`);
           pointer.setAttribute('opacity', '1');
-          setTimeout(() => pointer.setAttribute('opacity', '0'), 3500);
+          hideHint();
         }
       } }, '💬 Benny, what should I look at?');
 
@@ -22520,10 +22660,14 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         saving = true;
         const now = Date.now();
         const sess = { id: S.util.uid('fin'), kind: 'finale', title: (title.value || 'My mix').slice(0, 60), createdAt: now, updatedAt: now, source: null, song: null, mix: S.save.checkMix(S.util.clone(mix)), take: { mic: { dist: captured.dist, angle: captured.angle }, noise: captured.ac } };
-        if (!(await S.keepSession(sess))) { saving = false; saveFb.textContent = S.LIBRARY_FULL; return; }
+        const screen = S.current;
+        const admitted = await S.keepSession(sess);
+        if (screen !== S.current || sl !== S.slice) return;
+        if (!admitted) { saving = false; saveFb.textContent = S.LIBRARY_FULL; return; }
         api.data.saved = sess.id;
         stashWip();
         const r = await S.persist();
+        if (screen !== S.current || sl !== S.slice) return;
         saveFb.textContent = r && r.ok ? '✓ Saved to your library (storage confirmed the write).' : 'Saved in this tab, but storage did not confirm the write: ' + ((r && r.reason) || 'unknown') + '.';
         const libNote = S.save.libraryNote(S.slice);
         if (libNote) { saveFb.textContent += ' ' + libNote; ui.toast(libNote, 'warn'); }
@@ -22825,12 +22969,15 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       const flipBtn = h('button.btn.primary', { type: 'button', id: 'its-phase-flip', 'aria-pressed': 'false', dataset: { polarity: '1' } },
         '⚡ Mic B polarity: NORMAL (+)');
       let measureTimer = 0;
+      const screen = S.current;
+      ui.onLeave(() => clearTimeout(measureTimer));
       async function runMeasure() {
         if (st.measuring) return;
         st.measuring = true;
         dropOut.textContent = 'Measuring the monitor sum (offline render)…';
         try {
           const r = await S.phaseDrop();
+          if (screen !== S.current) return;
           st.drop = r;
           api.data.measuredDropDb = Math.round(r.dropDb * 10) / 10;
           dropOut.textContent = 'Measured at the monitor sum: in-phase ' + fmtDb(r.inPhaseDb) + ' → flipped ' + fmtDb(r.flippedDb) +
@@ -22840,7 +22987,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
             fb.textContent = '✓ The measurement confirms it: the two mics cancelled. That is phase cancellation.';
           }
         } catch (e) {
-          dropOut.textContent = 'The measurement could not run in this browser: ' + e.message;
+          if (screen === S.current) dropOut.textContent = 'The measurement could not run in this browser: ' + e.message;
         } finally {
           st.measuring = false;
         }
@@ -23126,6 +23273,11 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   let editingTitle = '';
   let saveStatus = '';
   let rerender = () => {};
+  C8.resetDraft = () => {
+    state = C8.apply({});
+    editingId = null;
+    editingTitle = saveStatus = '';
+  };
 
   C8.getState = () => clone(state);
   C8.isPlaying = () => Boolean(live);
@@ -23212,7 +23364,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     split.connect(anL, 0); split.connect(anR, 1);
     if (A.sink) { anL.connect(A.sink); anR.connect(A.sink); }
     return {
-      ctx, t0, bus, master, fade, sendRev, rack: rackLive, tracks, split, anL, anR,
+      ctx, t0, bus, master, fade, sendRev, rack: rackLive, tracks, split, anL, anR, swaps: [],
       readL: () => A.levelOf(anL),
       readR: () => A.levelOf(anR),
     };
@@ -23235,6 +23387,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     if (!live) { renderTransport(); return; }
     const l = live;
     live = null;
+    l.swaps.forEach(id => clearTimeout(id));
     l.fade.gain.setTargetAtTime(0, l.ctx.currentTime, 0.015);
     setTimeout(() => {
       l.tracks.forEach((t) => {
@@ -23243,6 +23396,16 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         try { t.src.disconnect(); t.gate.disconnect(); t.rs.disconnect(); } catch (e) { /* gone */ }
       });
       try { l.fade.disconnect(); l.split.disconnect(); l.anL.disconnect(); l.anR.disconnect(); } catch (e) { /* gone */ }
+      Object.values(l.rack).forEach(({ inst, inG, outG, wet, dry }) => {
+        for (const src of inst.sources || []) {
+          try { src.stop(); } catch (e) { /* already stopped */ }
+          try { src.disconnect(); } catch (e) { /* gone */ }
+        }
+        try { if (inst.dispose) inst.dispose(); } catch (e) { console.error(e); }
+        for (const node of new Set([inst.input, inst.out, inG, outG, wet, dry])) {
+          try { node.disconnect(); } catch (e) { /* gone */ }
+        }
+      });
       try { l.master.disconnect(); l.bus.disconnect(); } catch (e) { /* gone */ }
     }, 140);
     renderTransport();
@@ -23277,7 +23440,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     const t = state.tracks[i];
     const cur = l.tracks[i];
     if (cur) cur.gate.gain.setTargetAtTime(0, ctx.currentTime, 0.01);
-    setTimeout(() => {
+    clearTimeout(l.swaps[i]);
+    l.swaps[i] = setTimeout(() => {
       if (live !== l) return;
       const old = l.tracks[i];
       if (old) {
@@ -23329,12 +23493,14 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     if (!ctx) { ui.toast(A.failed || 'Audio could not start in this browser.', 'warn'); return; }
     // Decoding takes a while. If another source, file or session is chosen for this track meanwhile, that choice stands.
     const track = state.tracks[i];
+    const screen = S.current;
     const before = track.source;
     const mine = {};
     importing.set(track, mine);
-    const overtaken = () => state.tracks[i] !== track || track.source !== before || importing.get(track) !== mine;
+    const overtaken = () => S.current !== screen || state.tracks[i] !== track || track.source !== before || importing.get(track) !== mine;
     try {
       const ab = await file.arrayBuffer();
+      if (overtaken()) return;
       // Callback form for older Safari; modern browsers also return a promise from
       // decodeAudioData — consume it too so a decode failure is never an unhandled
       // rejection (it would surface as a page error).
@@ -23501,6 +23667,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       try { await saveOnce(titleInput, asNew); } finally { saving = false; }
     }
     async function saveOnce(titleInput, asNew) {
+      const screen = S.current, draft = state;
+      const stale = () => S.current !== screen || state !== draft;
       const title = typedTitle(titleInput);
       const payload = C8.serialize(state);
       const now = Date.now();
@@ -23512,10 +23680,13 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         source: null, song: null, take: null,
         mix: payload.mix, console: payload.console,
       };
-      if (!(await S.keepSession(sess))) { saveStatus = S.LIBRARY_FULL; renderBody(); return; }
+      const admitted = await S.keepSession(sess);
+      if (stale()) return;
+      if (!admitted) { saveStatus = S.LIBRARY_FULL; renderBody(); return; }
       editingId = sess.id;
       editingTitle = title;
       const r = await S.persist();
+      if (stale()) return;
       saveStatus = r && r.ok ? '✓ Saved “' + title + '” (storage confirmed).' + (kept ? ' “' + kept.title + '” is still in your library.' : '') : 'Not saved: ' + ((r && r.reason) || 'unknown');
       renderBody();
     }
@@ -24576,6 +24747,7 @@ global.StudioEffects = api;
       return {
         input: node,
         out: node,
+        dispose() { node.onaudioprocess = null; },
         set(paramsIn) {
           params.forEach((p) => {
             if (Number.isFinite(paramsIn[p.name])) fx.setParameter(p.name, paramsIn[p.name]);
@@ -24815,7 +24987,9 @@ global.StudioEffects = api;
     const playMix = () => {
       if (p.playing) { p.stop(); playBtn.textContent = '▶ Play your Finale mix'; return; }
       const graph = fin ? S.mixer.sessionGraph(fin) : S.mixer.graph(S.mixer.bandStems({ mic: { dist: 0.35, angle: 0 }, noise: false }), S.mixer.defaultMix(['vox', 'gtr', 'bass', 'drums']));
-      p.play(graph); playBtn.textContent = '■ Stop';
+      const reset = () => { playBtn.textContent = '▶ Play your Finale mix'; };
+      if (p.play(graph, { onEnd: reset })) playBtn.textContent = '■ Stop';
+      else reset();
     };
     const playBtn = h('button.btn.primary.big', { type: 'button', id: 'its-showcase-play', onclick: playMix }, '▶ Play your Finale mix');
     A.sfx('wrap');
@@ -24868,6 +25042,7 @@ global.StudioEffects = api;
       return { out: fx.out, sources: [s].concat(fx.sources || []), dur: 600, set: fx.set, reduction: fx.reduction, fx: st.fx };
     };
     const ctrls = h('div.its-lab-ctrls');
+    let reductionMeter;
     const fb = h('p.its-feedback', { 'aria-live': 'polite' });
     const upd = (group, k) => (v) => { st[group][k] = v; if (p.graph && p.graph.fx === st.fx && p.graph.set) p.graph.set({ [k]: v }); };
     const renderCtrls = () => {
@@ -24879,7 +25054,7 @@ global.StudioEffects = api;
       if (g === 'echo') ctrls.append(mk('echo', 'time', 'Delay time', 0.04, 1.2, 0.01, ms), mk('echo', 'feedback', 'Feedback', 0, 0.9, 0.05, pct), mk('echo', 'mix', 'Echo level', 0, 1, 0.05, pct));
       if (g === 'flange') ctrls.append(mk('flange', 'depth', 'Depth', 0, 1, 0.05, pct), mk('flange', 'rate', 'Rate', 0.05, 2, 0.05, (v) => v.toFixed(2) + ' Hz'), mk('flange', 'feedback', 'Feedback', 0, 0.9, 0.05, pct), mk('flange', 'mix', 'Mix', 0, 1, 0.05, pct));
       if (g === 'comp') ctrls.append(mk('comp', 'threshold', 'Threshold', -50, 0, 1, (v) => v + ' dB'), mk('comp', 'ratio', 'Ratio', 1, 20, 0.5, (v) => v + ':1'), mk('comp', 'attack', 'Attack', 0.001, 0.08, 0.001, ms), mk('comp', 'release', 'Release', 0.02, 1, 0.01, ms),
-        ui.meter('Gain reduction', () => (p.playing && p.graph && p.graph.reduction ? p.graph.reduction() : 0), { gr: true }));
+        reductionMeter || (reductionMeter = ui.meter('Gain reduction', () => (p.playing && p.graph && p.graph.reduction ? p.graph.reduction() : 0), { gr: true })));
     };
     const saveExp = () => {
       if (!p.playing || playedWith !== st.fx) { fb.textContent = 'Play your experiment with this effect first, then save it.'; return; }
@@ -25027,8 +25202,12 @@ global.StudioEffects = api;
         sess.title = title.value.slice(0, 60) || 'Untitled session';
         sess.updatedAt = Date.now();
         sess.mix = S.save.checkMix(mix);
-        if (!(await S.keepSession(sess))) { status.textContent = S.LIBRARY_FULL; return; }
+        const screen = S.current;
+        const admitted = await S.keepSession(sess);
+        if (screen !== S.current || sl !== S.slice) return;
+        if (!admitted) { status.textContent = S.LIBRARY_FULL; return; }
         const r = await S.persist();
+        if (screen !== S.current || sl !== S.slice) return;
         status.textContent = r && r.ok ? '✓ Session version saved (storage confirmed).' : 'Not saved to storage: ' + ((r && r.reason) || 'unknown');
         const libNote = save.libraryNote(sl);
         if (libNote) { status.textContent += ' ' + libNote; ui.toast(libNote, 'warn'); }
