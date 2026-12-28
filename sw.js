@@ -1,5 +1,5 @@
-/* Riff City offline worker, build 1.9.0+edef7eaf. Written by tools/build.mjs. */
-const CACHE = 'riffcity-1.9.0+edef7eaf';
+/* Riff City offline worker, build 1.10.2+c85dda12. Written by tools/build.mjs. */
+const CACHE = 'riffcity-1.10.2+c85dda12';
 const CORE = ['./', './index.html', './manifest.webmanifest'].concat(["./icon.svg","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./apple-touch-icon.png"]);
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -12,11 +12,14 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (req.mode === 'navigate' || (url.origin === location.origin && /\/(index\.html)?$/.test(url.pathname))) {
+  // Only the game's own page is kept as the page; an icon or the manifest opened on its own never takes its place.
+  const home = new URL('./', self.location.href);
+  if (url.origin === home.origin && (url.pathname === home.pathname || url.pathname === home.pathname + 'index.html')) {
+    const kept = () => caches.match('./index.html', { ignoreSearch: true }).then((r) => r || caches.match('./'));
     e.respondWith(fetch(req).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('./index.html', copy)); }
-      return res;
-    }).catch(() => caches.match('./index.html', { ignoreSearch: true }).then((r) => r || caches.match('./'))));
+      return res.status >= 500 ? kept().then((r) => r || res) : res;   // the website itself has an error
+    }, kept));
     return;
   }
   if (url.origin === location.origin) {
