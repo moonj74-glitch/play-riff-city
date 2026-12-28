@@ -1,5 +1,5 @@
-/* Riff City offline worker, build 1.10.2+c85dda12. Written by tools/build.mjs. */
-const CACHE = 'riffcity-1.10.2+c85dda12';
+/* Riff City offline worker, build 1.11.0+367400b9. Written by tools/build.mjs. */
+const CACHE = 'riffcity-1.11.0+367400b9';
 const CORE = ['./', './index.html', './manifest.webmanifest'].concat(["./icon.svg","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./apple-touch-icon.png"]);
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
