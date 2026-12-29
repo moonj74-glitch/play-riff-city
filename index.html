@@ -1792,8 +1792,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
 (function (RC) {
   'use strict';
 
-  RC.VERSION = '1.11.3';
-  RC.BUILD = '1.11.3+110872d2';
+  RC.VERSION = '1.11.4';
+  RC.BUILD = '1.11.4+efd15f58';
 
   const util = {
     clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); },
@@ -16190,9 +16190,10 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
           told[n.print] = true;
           done.revived.push(str(edits[0].raw && edits[0].raw.title, 80) || 'Untitled Song');
         });
-        // A newer version's record keeps its place. Otherwise what is stored stays, unless a note came after it.
+        // During a crossing, independent readers can see different shelf winners.
+        // Choose by the common note order, never by that transient winner.
         var first = edits.filter(function (n) { return futureSong(n.raw); })[0] ||
-          edits.filter(function (n) { return n.print === stored; })[0] || (older ? edits[0] : null);
+          (older || edits.some(function (n) { return n.print === stored; }) ? edits[0] : null);
         var beside = edits.filter(function (n) { return n !== first; }).map(function (n) { return n.raw; });
         if (first && first.print !== stored) {
           if (!older && !edits.some(function (n) { return n.print === stored; })) beside.push(map[id]);
@@ -16252,13 +16253,13 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     function freshId(map) { var id; do { id = uid(); } while (own(map, id) || unsaved[id]); return id; }
     /* Keep a record this save would otherwise replace, as its own song. */
     function keepBeside(map, raw, suffix) {
-      var id = freshId(map);
+      // Two stale writers preserving the same displaced revision must agree
+      // on both identity and contents, just as fold() does.
+      var id = 'sx' + fingerprint(raw).replace('-', '');
+      if (own(map, id) || unsaved[id]) id = freshId(map);
       if (damagedRecord(raw)) { map[id] = raw; return null; }
-      var kept = duplicateSong(normalizeSong(raw, id));
-      kept.id = id;
-      kept.title = withSuffix(str(raw.title, 80).trim(), suffix);
-      map[id] = carryUnknown(kept, raw);
-      return kept;
+      map[id] = Object.assign({}, raw, { id: id, title: withSuffix(str(raw.title, 80), suffix) });
+      return normalizeSong(map[id], id);
     }
 
     var lib = {
@@ -16659,7 +16660,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   'use strict';
   const S = RC.studio = RC.studio || {};
 
-  S.VERSION = '0.11.7'; // sw.js names its cache after this; tests/identity.js holds them together
+  S.VERSION = '0.11.8'; // sw.js names its cache after this; tests/identity.js holds them together
   S.BUILD = '0.11.0-draft-standalone';
   S.SAVE_V = 1; // version of the venue's own save slice (venues.studio)
 
@@ -17361,12 +17362,13 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   // ---------------------------------------------------------------------------
   const allPlayers = new Set();
   A.player = (name) => {
-    let cur = null;
+    let cur = null, disposed = false;
     const p = {
       name,
       get playing() { return Boolean(cur); },
       get graph() { return cur && cur.g; },
       play(build, opts) {
+        if (disposed) return null;
         const ctx = A.start();
         if (!ctx) return null;
         p.stop(true);
@@ -17398,7 +17400,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       },
       elapsed() { return cur && A.ctx ? A.ctx.currentTime - cur.started : 0; },
       // Stop and forget this player (called when its screen is left, so players don't pile up).
-      dispose() { p.stop(true); allPlayers.delete(p); },
+      dispose() { disposed = true; p.stop(true); allPlayers.delete(p); },
     };
     allPlayers.add(p);
     return p;
@@ -18158,6 +18160,9 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     screenFns = new Set();
     screenCleanup.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
     screenCleanup = [];
+    // A stopped capture never calls its normal end handler.
+    const rec = root && root.querySelector('#its-rec');
+    if (rec) rec.classList.remove('on');
     ui.closeDialog();
   }
   ui.onLeave = (fn) => screenCleanup.push(fn);
@@ -18644,7 +18649,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     const rec = S.slice.jobs[id];
     const done = rec && rec.done;
     const locked = id !== 'first' && !firstDone;
-    return h('div.its-card' + (done ? '.done' : ''), { dataset: { job: id } },
+    return h('div.its-card' + (done ? '.done' : ''), { role: 'group', 'aria-label': def.title, dataset: { job: id } },
       h('div.its-card-top', h('span.its-chip', S.ROOMS[def.room].name), done ? h('span.its-done', '✓ ×' + rec.plays) : h('span.its-new', 'NEW')),
       h('h3', def.title),
       h('p.its-card-req', '“' + def.request + '”'),
@@ -18764,8 +18769,13 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       flag(fid) { if (S.save.flag(sl, fid)) { const got = S.save.settle(sl); ui.announceRewards(got); S.persist(); } },
       finish,
     };
+    const screen = S.current;
+    let finishing = false;
     function finish(extra) {
-      const screen = S.current;
+      if (finishing || S.current !== screen) return;
+      finishing = true;
+      wrapBtn.disabled = true;
+      floatWrap.hidden = true;
       A.stopAll();
       if (def.onFinish) def.onFinish(api);
       const before = S.save.rank(sl).index;
@@ -19138,7 +19148,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     const strips = opts.names.map((name) => {
       const c = mix.channels[name];
       const lab = (opts.labels && opts.labels[name]) || mixer.NAMES[name] || name;
-      const el = h('div.its-strip', { dataset: { ch: name } }, h('h4', lab));
+      const el = h('div.its-strip', { role: 'group', 'aria-label': lab, dataset: { ch: name } }, h('h4', lab));
       el.appendChild(ui.slider({ key: name + '.gain', label: 'Level', min: -24, max: 9, step: 0.5, bigStep: 1, value: c.gain, fmt: (v) => (v > 0 ? '+' : '') + v + ' dB', onInput: (v) => { c.gain = v; changed(); } }).el);
       if (show.pan) el.appendChild(ui.slider({ key: name + '.pan', label: 'Pan', min: -1, max: 1, step: 0.05, bigStep: 0.1, value: c.pan, fmt: (v) => (Math.abs(v) < 0.03 ? 'Centre' : (v < 0 ? 'L ' : 'R ') + Math.round(Math.abs(v) * 100)), onInput: (v) => { c.pan = v; changed(); } }).el);
       if (show.eq) {
@@ -19614,7 +19624,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     ],
     reed: [
       'Two separate feeds leave the same channel. The **record feed** goes to the recorder. The **cue feed** (a "send") goes to the performer\'s headphones. You can change one without touching the other.',
-      'The recorder fingerprint is a number made from every sample of the recorded take. If even one sample changed, the fingerprint would change.',
+      'The recorder fingerprint is a number worked out from thousands of points along the recorded take. If the recording changed, the fingerprint would change too.',
       'When you unplug the cue cable, the take still records perfectly. Only the singer loses her monitor. That\'s why "the meter is moving" didn\'t mean "she can hear it".',
     ],
     learned: ['A channel can feed **two places at once**: the recorder and a headphone (cue) mix.', 'Follow the **lights** stage by stage to find where sound stops.', 'Fixing the monitor feed doesn\'t change the **recorded take**.'],
@@ -19664,6 +19674,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       });
       async function checkSame() {
         const mine = ++seq;
+        api.goal('same', false);
+        fpOut.textContent = 'Take fingerprint: measuring…';
         const [baseFp, fp] = await Promise.all([baseline, fingerprint().catch(() => null)]);
         if (screen !== S.current || mine !== seq) return;
         if (baseFp === null || fp === null) { failed(); api.goal('same', false); return; }
@@ -19856,9 +19868,9 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     ],
     reed: [
       'Mic signals are tiny — about a thousand times quieter than "line level". A **preamp** brings them up to line level so the recorder can use them.',
-      'Different connectors stop you plugging the wrong level into the wrong place. That\'s why the shapes don\'t all fit each other.',
+      'In this studio the connector shapes stop you plugging the wrong level into the wrong place. On real gear the same plug can carry different levels, so read the label too.',
     ],
-    learned: ['Mics go into **preamps**; preamps feed the **recorder** at line level.', 'A **cue send** gives the performer a separate headphone feed.', 'Connector shapes are a safety system.'],
+    learned: ['Mics go into **preamps**; preamps feed the **recorder** at line level.', 'A **cue send** gives the performer a separate headphone feed.', 'Match the **level** as well as the plug: here the shapes help you.'],
     thanks: 'I\'m on the recorder and in my cans. Perfect.',
     onFinish(api) { if (api.data.bonus) S.save.flag(S.slice, 'rare:patch'); },
     mount(api) {
@@ -20377,7 +20389,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       function changed(line) {
         const nd = noiseDb(st); const rs = roomScore(st);
         S.clear(meters).append(
-          bar('Hum / noise between notes', (nd + 90) / 60, nd > -60 ? nd.toFixed(0) + ' dB — audible hum' : 'below hearing'),
+          bar('Hum / noise between notes', (nd + 90) / 60, nd > -60 ? nd.toFixed(0) + ' dB — audible hum' : '-60 dB or lower'),
           bar('Reflections and room ring', rs / 1.3, rs <= 0.75 ? 'under control' : 'harsh / boomy'),
           h('p.its-assist-only.small', 'Target: noise below −60 dB and the reflection bar under the line.'));
         api.goal('fix', roomOk(st));
@@ -20429,7 +20441,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         if (st.pos === k) return;
         st.pos = k;
         changed(k === 'window' ? 'Right by the glass… it throws my guitar straight back at me. Hard and clangy.'
-          : k === 'wall' ? 'These foam panels soak it all up. Much softer back here.'
+          : k === 'wall' ? 'These foam panels soak up a lot of the reflections. Much softer back here.'
             : st.rug ? 'Middle of the room, rug under my feet. Not bad!' : 'Middle of the room. The floor still bounces a bit of boom up at me.');
       };
       const useAt = (k) => {
@@ -20744,7 +20756,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       }
       function checkOriginals() {
         const okAll = [1, 2].every((n) => takes[n] && S.util.hashFloats(A.data(key(n), takes[n].sr, fnFor(n)), 5) === fps[n]);
-        fb.textContent = okAll ? '✓ Take 1 and take 2 are both still here, sample for sample (fingerprints ' + fps[1].slice(0, 6) + ' and ' + fps[2].slice(0, 6) + ' match).' : 'Something changed in an original take!';
+        fb.textContent = okAll ? '✓ Take 1 and take 2 are both still here, unchanged (fingerprints ' + fps[1].slice(0, 6) + ' and ' + fps[2].slice(0, 6) + ' match).' : 'Something changed in an original take!';
         stage.classList.toggle('kept', okAll);
         if (okAll) say('Both takes are still there? Good, I might want them later.');
         if (okAll && api.met('comp')) api.goal('kept');
@@ -21071,17 +21083,20 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       const fb = h('p.its-feedback', { 'aria-live': 'polite' });
       const spreadOut = h('p.its-spread', { 'aria-live': 'polite' });
       let measureTimer = 0; let seq = 0; let measuring = false;
+      const measurementOwner = S.current;
       // The dry (bypassed) take never changes, so it is rendered once per visit; only the compressed take is
       // rendered again when a control moves. The compressor is held neutral in the dry render.
       let dryJob = null;
       const dryRender = () => dryJob || (dryJob = A.render(build({ once: true, force: { bypass: true, matchGain: 1, threshold: 0, ratio: 1, attack: 0.003, release: 0.25 } }), DUR)
         .catch((e) => { dryJob = null; throw e; }));
       async function measure() {
+        if (measurementOwner !== S.current) return;
         const my = ++seq;
         setMeasuring(true);
         let dry, wet;
         try {
           dry = await dryRender();
+          if (my !== seq || measurementOwner !== S.current) return;
           wet = await A.render(build({ once: true, force: { bypass: false } }), DUR);
         } catch (e) {
           if (my === seq) setMeasuring(false); // never leave the bypass locked; it keeps the last matched level
@@ -22517,7 +22532,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         return true;
       };
       const keepWip = () => { clearTimeout(wipTimer); wipTimer = 0; if (stashWip()) S.persist(); };
-      const wipSoon = () => { if (finaleDone || !captured) return; clearTimeout(wipTimer); wipTimer = setTimeout(keepWip, 1500); };
+      // Debounce storage, not the in-memory snapshot read by the pagehide flush.
+      const wipSoon = () => { if (!stashWip()) return; clearTimeout(wipTimer); wipTimer = setTimeout(keepWip, 1500); };
       api._finaleDone = () => {
         finaleDone = true; clearTimeout(wipTimer); wipTimer = 0;
         delete api.data.wip;
@@ -22693,7 +22709,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         drawPic(); unlock(); wipSoon();
       };
       const s4 = step(4, 'Mix it', [
-        h('div.row', h('button.btn.listen', { type: 'button', id: 'its-fin-playmix', onclick: () => { libPlaying = null; p.play((ctx, t0) => Object.assign(mixer().graph(stems(), mix)(ctx, t0), { mixing: true })); } }, '▶ Play the mix (loops)'), h('button.btn.small', { type: 'button', onclick: () => p.stop() }, '■ Stop')),
+        h('div.row', h('button.btn.listen', { type: 'button', id: 'its-fin-playmix', onclick: () => { if (!captured) return; libPlaying = null; p.play((ctx, t0) => Object.assign(mixer().graph(stems(), mix)(ctx, t0), { mixing: true })); } }, '▶ Play the mix (loops)'), h('button.btn.small', { type: 'button', onclick: () => p.stop() }, '■ Stop')),
         mixer().ui(mix, { names: ['vox', 'gtr', 'bass', 'drums'], fx: true, onChange: mixCheck, meter: (n) => (p.playing && p.graph && p.graph.taps && p.graph.taps[n] ? p.graph.taps[n]() : -90) }),
         h('h3', 'Mara\'s request'), mixFb]);
 
@@ -22984,8 +23000,9 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   }
   // The job's measurement path (also used by tests/phase.js): render the same
   // graph in both polarities and return the measured levels and the drop in dB.
-  S.phaseDrop = async () => {
+  S.phaseDrop = async (current = () => true) => {
     const inPhaseDb = await measureAt(1);
+    if (!current()) return null;
     const flippedDb = await measureAt(-1);
     return { inPhaseDb, flippedDb, dropDb: inPhaseDb - flippedDb };
   };
@@ -23032,11 +23049,11 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       const screen = S.current;
       ui.onLeave(() => clearTimeout(measureTimer));
       async function runMeasure() {
-        if (st.measuring) return;
+        if (st.measuring || screen !== S.current) return;
         st.measuring = true;
         dropOut.textContent = 'Measuring the monitor sum (offline render)…';
         try {
-          const r = await S.phaseDrop();
+          const r = await S.phaseDrop(() => screen === S.current);
           if (screen !== S.current) return;
           st.drop = r;
           api.data.measuredDropDb = Math.round(r.dropDb * 10) / 10;
@@ -23664,7 +23681,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     function stripUI(i) {
       const t = state.tracks[i];
       const key = trackKey(i);
-      const card = h('div.its-strip.its-c8-strip', { dataset: { track: key } }, h('h4', TRACK_LABEL(i)));
+      const card = h('div.its-strip.its-c8-strip', { role: 'group', 'aria-label': TRACK_LABEL(i), dataset: { track: key } }, h('h4', TRACK_LABEL(i)));
       const sel = h('select.its-c8-srcsel', { 'aria-label': TRACK_LABEL(i) + ' source', dataset: { srcsel: key } });
       sel.appendChild(h('option', { value: '' }, '— silent —'));
       LOOP_KEYS.forEach((k) => sel.appendChild(h('option', { value: 'loop:' + k }, '♪ ' + LOOPS[k].label)));
@@ -23705,7 +23722,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       RACK_ORDER.forEach((id) => {
         const def = RACK_DEFS.get(id);
         const p = rackParams(id);
-        const card = h('div.its-strip.its-c8-rackslot', { dataset: { rack: id } }, h('h4', def.label));
+        const card = h('div.its-strip.its-c8-rackslot', { role: 'group', 'aria-label': def.label, dataset: { rack: id } }, h('h4', def.label));
         card.appendChild(ui.check('On', p.on, (v) => { p.on = v; pushRack(id); }));
         def.controls.forEach((c) => {
           card.appendChild(ui.slider({ key: 'rack.' + id + '.' + c.key, label: c.label, min: c.min, max: c.max, step: c.step, value: p[c.key], fmt: c.fmt, onInput: (v) => { p[c.key] = v; pushRack(id); } }).el);
@@ -23744,9 +23761,15 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       if (stale()) return;
       if (!admitted) { saveStatus = S.LIBRARY_FULL; renderBody(); return; }
       editingId = sess.id;
-      editingTitle = title;
+      if (typedTitle({ value: editingTitle }) === title) editingTitle = title;
       const r = await S.persist();
       if (stale()) return;
+      if (r && r.ok && (typedTitle({ value: editingTitle }) !== title ||
+          JSON.stringify(C8.serialize(state)) !== JSON.stringify(payload))) {
+        saveStatus = '';
+        renderBody();
+        return;
+      }
       saveStatus = r && r.ok ? '✓ Saved “' + title + '” (storage confirmed).' + (kept ? ' “' + kept.title + '” is still in your library.' : '') : 'Not saved: ' + ((r && r.reason) || 'unknown');
       renderBody();
     }
@@ -23764,7 +23787,11 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         otherBtn.hidden = !o;
         otherBtn.textContent = !o ? '' : isNew() ? 'Rename “' + o.title + '” and save over it' : 'Save as a new session';
       };
-      titleInput.addEventListener('input', () => { editingTitle = titleInput.value; label(); });
+      titleInput.addEventListener('input', () => {
+        editingTitle = titleInput.value;
+        saveStatus = statusEl.textContent = '';
+        label();
+      });
       label();
       const list = h('div.its-c8-sessions', { id: 'its-c8-sessions' });
       const mine = S.slice.sessions.filter((s) => s.kind === 'console8');
@@ -23785,6 +23812,9 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     }
 
     function renderBody() {
+      const active = document.activeElement;
+      const controls = 'button, input, select';
+      const index = body.contains(active) ? Array.from(body.querySelectorAll(controls)).indexOf(active) : -1;
       clear(body);
       const grid = h('div.its-c8-strips');
       for (let i = 0; i < N_TRACKS; i++) grid.appendChild(stripUI(i));
@@ -23792,6 +23822,12 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       body.appendChild(busSection());
       body.appendChild(rackSection());
       body.appendChild(saveSection());
+      if (index >= 0) {
+        const next = active.dataset.c8Load
+          ? Array.from(body.querySelectorAll('[data-c8-load]')).find(b => b.dataset.c8Load === active.dataset.c8Load)
+          : body.querySelectorAll(controls)[index];
+        if (next) next.focus({ preventScroll: true });
+      }
     }
     rerender = renderBody;
     renderBody();
@@ -24929,7 +24965,12 @@ global.StudioEffects = api;
         owned.length ? h('ul.its-gear', owned.map((id) => {
           const on = S.host.wardrobe.isWorn(id);
           return h('li', { dataset: { item: id } }, h('b', S.REWARDS[id].name), ' ', h('small.its-muted', S.REWARDS[id].slot),
-            h('button.btn.small' + (on ? '' : '.primary'), { type: 'button', dataset: { wear: id }, onclick: () => { if (on) S.host.wardrobe.unequip(id); else S.host.wardrobe.equip(id); S.persist(); renderLook(); } }, on ? 'Take off' : 'Wear'));
+            h('button.btn.small' + (on ? '' : '.primary'), { type: 'button', dataset: { wear: id }, onclick: () => {
+              if (on) S.host.wardrobe.unequip(id); else S.host.wardrobe.equip(id);
+              S.persist(); renderLook();
+              const next = Array.from(lookBox.querySelectorAll('[data-wear]')).find(b => b.dataset.wear === id);
+              if (next) next.focus();
+            } }, on ? 'Take off' : 'Wear'));
         })) : h('p.its-muted', 'No studio gear yet — finish your first job to earn engineer headphones.')));
     };
     const shelf = h('div.its-shelf');
@@ -24979,11 +25020,11 @@ global.StudioEffects = api;
           return h('label', spot.replace('-', ' ') + ' ', sel);
         })) : h('p.its-muted', 'Finish jobs to earn decorations.'));
     };
-    const libBox = h('div.its-lib');
+    const libBox = h('div.its-lib', { role: 'group', 'aria-label': 'Library', tabindex: '-1' });
     const renderLib = () => {
       S.clear(libBox);
       if (!sl.sessions.length) { libBox.appendChild(h('p.its-muted', 'Your saved mixes and session versions will appear here.')); return; }
-      sl.sessions.forEach((s) => { const broken = missingSong(s); libBox.appendChild(h('div.its-libitem', { dataset: { session: s.id } },
+      sl.sessions.forEach((s) => { const broken = missingSong(s); libBox.appendChild(h('div.its-libitem', { role: 'group', 'aria-label': s.title, dataset: { session: s.id } },
         h('div', h('b', s.title), h('small', ' · ' + save.KIND_NAMES[s.kind]),
           s.source ? h('small.its-muted', ' — copied from “' + s.source.songTitle + '”; the original stays untouched') : null,
           broken ? h('small.its-muted', ' — this copy\'s song data is missing, so it can\'t play') : null),
@@ -24997,7 +25038,7 @@ global.StudioEffects = api;
     };
     function removeSession(s) {
       ui.dialog({ title: 'Remove “' + s.title + '”?', body: h('p', 'This removes the studio session version only. ' + (s.source ? 'The original city song “' + s.source.songTitle + '” is not affected.' : '')),
-        actions: [h('button.btn', { onclick: () => ui.closeDialog() }, 'Keep it'), h('button.btn.danger', { onclick: () => { p.stop(); sl.sessions = sl.sessions.filter((x) => x.id !== s.id); ui.closeDialog(); S.persist(); renderLib(); } }, 'Remove')] });
+        actions: [h('button.btn', { onclick: () => ui.closeDialog() }, 'Keep it'), h('button.btn.danger', { onclick: () => { p.stop(); sl.sessions = sl.sessions.filter((x) => x.id !== s.id); ui.closeDialog(); S.persist(); renderLib(); libBox.focus(); } }, 'Remove')] });
     }
     const coll = h('div.its-collection');
     const renderColl = () => {
@@ -25116,7 +25157,9 @@ global.StudioEffects = api;
       if (g === 'comp') ctrls.append(mk('comp', 'threshold', 'Threshold', -50, 0, 1, (v) => v + ' dB'), mk('comp', 'ratio', 'Ratio', 1, 20, 0.5, (v) => v + ':1'), mk('comp', 'attack', 'Attack', 0.001, 0.08, 0.001, ms), mk('comp', 'release', 'Release', 0.02, 1, 0.01, ms),
         reductionMeter || (reductionMeter = ui.meter('Gain reduction', () => (p.playing && p.graph && p.graph.reduction ? p.graph.reduction() : 0), { gr: true })));
     };
-    const saveExp = () => {
+    let experiment = 0;
+    const saveExp = async () => {
+      const request = ++experiment;
       if (!p.playing || playedWith !== st.fx) { fb.textContent = 'Play your experiment with this effect first, then save it.'; return; }
       const sl = S.slice;
       const before = Object.keys(sl.flags).length;
@@ -25131,8 +25174,10 @@ global.StudioEffects = api;
       else { fb.textContent = 'Turn the effect up a bit so it\'s clearly audible, then save.'; return; }
       const got = save.settle(sl);
       ui.announceRewards(got);
-      fb.textContent = msg + (Object.keys(sl.flags).length > before ? ' New discovery logged!' : '') + (got.length ? ' ' + got.map(ui.rewardName).join(', ') + '!' : '');
-      S.persist();
+      const detail = msg + (Object.keys(sl.flags).length > before ? ' New discovery logged!' : '') + (got.length ? ' ' + got.map(ui.rewardName).join(', ') + '!' : '');
+      fb.textContent = 'Saving…';
+      const result = await S.persist();
+      if (request === experiment && fb.isConnected) fb.textContent = result && result.ok ? detail : 'Not saved: ' + ((result && result.reason) || 'storage refused the write') + '.';
     };
     renderCtrls();
     el.appendChild(h('section.its-labscreen',
@@ -25211,7 +25256,10 @@ global.StudioEffects = api;
         renderScore();
         nextBtn.hidden = false;
       };
-      const nextBtn = h('button.btn.primary', { type: 'button', hidden: true, id: 'its-golden-next', onclick: () => { p.stop(); S.clear(box); ask(); } }, 'Next question →');
+      const nextBtn = h('button.btn.primary', { type: 'button', hidden: true, id: 'its-golden-next', onclick: () => {
+        p.stop(); S.clear(box); ask();
+        const heading = box.querySelector('h2'); heading.tabIndex = -1; heading.focus();
+      } }, 'Next question →');
       box.append(h('h2', q.q), h('div.row',
         h('button.btn.listen', { type: 'button', id: 'its-golden-a', onclick: () => p.play(a) }, '▶ Play A'),
         h('button.btn.listen', { type: 'button', id: 'its-golden-b', onclick: () => p.play(b) }, '▶ Play B')),
@@ -25283,6 +25331,8 @@ global.StudioEffects = api;
         S.mixer.ui(mix, { names, fx: true, onChange: () => { if (p.graph && p.graph.free) p.graph.set(mix); } }),
         status);
       checkOriginal();
+      const heading = body.querySelector('h2');
+      heading.tabIndex = -1; heading.focus();
     }
     async function newCityCopy(songId) {
       const song = S.host.songs.get(songId);
