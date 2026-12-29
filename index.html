@@ -1792,8 +1792,8 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
 (function (RC) {
   'use strict';
 
-  RC.VERSION = '1.11.2';
-  RC.BUILD = '1.11.2+9a8bd640';
+  RC.VERSION = '1.11.3';
+  RC.BUILD = '1.11.3+110872d2';
 
   const util = {
     clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); },
@@ -3850,6 +3850,53 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   }
   const get = (k) => { try { return ls().getItem(k); } catch (e) { return null; } };
   const set = (k, v) => { ls().setItem(k, v); };
+  // Chromium can acknowledge localStorage several seconds before it reaches disk.
+  // Keep a short, ordered redo chain. Only replay from an exact, still valid predecessor.
+  let journal;
+  store.recoverWrites = (start) => {
+    let started = false;
+    const finish = () => { if (!started) { started = true; start(); } };
+    try {
+      if (!globalThis.indexedDB || !ls()) return finish();
+      const open = indexedDB.open('riffcity-writes', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('writes');
+      open.onerror = open.onblocked = finish;
+      // Without a predecessor there is nothing to replay. Do not delay the title.
+      if (!get(V2.KEY)) finish();
+      else setTimeout(finish, 1200);
+      open.onsuccess = () => {
+        journal = open.result;
+        journal.onversionchange = () => { journal.close(); journal = null; };
+        if (started) return;
+        const request = journal.transaction('writes').objectStore('writes').get('last');
+        request.onerror = finish;
+        request.onsuccess = () => {
+          try {
+            const now = get(V2.KEY), row = request.result;
+            if (!started && now && row && row.build === RC.BUILD && row.parents.includes(now)
+                && readText(now, false).kind === 'v2' && readText(row.text, false).kind === 'v2'
+                && get(V2.KEY) === now) set(V2.KEY, row.text);
+          } catch (e) { /* keep the ordinary save if storage is unavailable */ }
+          finish();
+        };
+      };
+    } catch (e) { finish(); }
+  };
+  function rememberWrite(prev, text) {
+    if (!journal) return;
+    try {
+      const tx = journal.transaction('writes', 'readwrite', { durability: 'strict' });
+      const table = tx.objectStore('writes'), read = table.get('last');
+      read.onsuccess = () => {
+        const old = read.result;
+        const parents = old && old.text === prev && old.build === RC.BUILD ? old.parents : [];
+        // Repeated abrupt restarts can still have the same on-disk starting point.
+        if (parents.length >= 8) parents.splice(1, parents.length - 7);
+        if (prev) parents.push(prev);
+        table.put({ build: RC.BUILD, parents, text }, 'last');
+      };
+    } catch (e) { /* private browsers may offer only localStorage */ }
+  }
   store.probe = () => {
     const s = ls();
     store.full = false;
@@ -4072,6 +4119,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
         ls().removeItem(V2.BACKUP);
         try { set(V2.KEY, text); } catch (e2) { try { set(V2.BACKUP, copy); } catch (e3) { /* the undo slot has it */ } throw e2; }
       }
+      rememberWrite(prev, text);
       known = text;
       store.lastSavedAt = Date.now();
       store.lastError = '';
@@ -9060,7 +9108,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
       if (!b) { RC.ui.toast('The previous save could not be read.', 'warn'); return; }
       app.replaceState(b, { title: 'Restore your previous save?', body: 'This goes back to the copy Riff City keeps of your earlier progress. Your current progress becomes the new previous save, so you can switch back.', yes: 'Restore', done: 'Previous save restored.' });
     } }, 'Restore previous save') : null;
-    const eraseIn = h('input', { type: 'text', id: 'erase-confirm', autocomplete: 'off', 'aria-describedby': 'erase-help' });
+    const eraseIn = h('input', { type: 'text', id: 'erase-confirm', autocomplete: 'off', 'aria-labelledby': 'erase-help' });
     const eraseBtn = h('button.btn.small.danger', { type: 'button', disabled: true, onclick: () => {
       if (eraseIn.value.trim().toUpperCase() !== 'ERASE') return;
       if (store.canWrite() && !store.backupBeforeRisk(app.state)) { RC.ui.toast('Riff City could not keep a copy of your save, so nothing was erased.', 'warn'); return; }
@@ -9206,6 +9254,18 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   }
   app.showGuide = showGuide;
 
+  // Move focus between enabled tabs. Enter and Space activate the focused tab.
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !e.target.matches?.('[role="tab"]')) return;
+    const list = e.target.closest('[role="tablist"]');
+    if (!list) return;
+    const tabs = Array.from(list.querySelectorAll('[role="tab"]:not(:disabled)')).filter((t) => t.getClientRects().length);
+    const i = tabs.indexOf(e.target), n = tabs.length;
+    if (i < 0) return;
+    const next = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
+    if (Number.isInteger(next)) { e.preventDefault(); tabs[next].focus(); }
+  });
+
   // ---------- Keyboard shortcut: P plays or stops the main music on screen ----------
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'p' && e.key !== 'P') return;
@@ -9243,7 +9303,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     }
     app.go('title');
   }
-  app.boot = () => { start(); };
+  app.boot = () => store.recoverWrites(start);
 })(globalThis.RC || (globalThis.RC = {}));
 
 /* ---- js/21-town-art.js ---- */
@@ -12473,12 +12533,12 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   V.WHY = {
     I: 'It ended on I (C major), the home chord. That settled feeling is called resolution.',
     V: 'It ended on V (G major). V leans back toward home, so it sounds unfinished, like a question.',
-    vi: 'It ended on vi (A minor). Expecting home and landing on vi is a deceptive cadence: close to home, but a surprise.',
+    vi: 'It ended on vi (A minor). When V leads you to expect home and vi comes instead, that is a deceptive cadence: close to home, but a surprise.',
     IV: 'It ended on IV (F major). It floats, as if the song wants to keep going.',
     ii: 'It ended on ii (D minor). It drifts, waiting for the chords that lead back home.',
     iii: 'It ended on iii (E minor). It shares two notes with home but does not settle there.',
   };
-  V.NOTES = 'The I chord is home base: the chord built on the key\'s first note. Ending on V sounds like a question. Ending on vi when you expect I is called a deceptive cadence. These pulls toward home are what make music feel like it is going somewhere.';
+  V.NOTES = 'The I chord is home base: the chord built on the key\'s first note. Ending on V sounds like a question. V going to vi when you expect I is called a deceptive cadence. These pulls toward home are what make music feel like it is going somewhere.';
 
   // The two versions to compare: the song's own chords, and the same with the other ending
   // (home on I, or V when the song already ends at home). flip puts them in the other order.
@@ -12598,7 +12658,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     },
     harmonic: {
       name: 'Harmonic',
-      teach: 'A harmonic lightly touches the string at a special spot (like over the 12th fret) and sounds a bell-like note an octave above the fretted note.',
+      teach: 'A harmonic lightly touches the string at a special spot. Twelve frets above the note you hold (over the 12th fret for an open string), it sounds bell-like and an octave higher.',
       question: 'Which phrase has a harmonic?',
       why: 'The harmonic rings bell-like an octave above the fretted note. The plain phrase sounds the fretted note itself.',
     },
@@ -13226,14 +13286,14 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
   // ---------------- Contract walkthrough ----------------
   // DRAFT — awaiting Jason's confirmation. Plain-language cards; not legal advice.
   V.CLAUSES = [
-    { id: 'own', title: 'Who owns what', text: 'Your songs are yours. You own what you write unless you sign something that gives those rights away. A venue booking does not take your songs; a record deal might. Read what you sign.' },
+    { id: 'own', title: 'Who owns what', text: 'A song you write on your own is yours, unless you sign those rights away or wrote it as an employee. A song written together is shared. A venue booking does not take your songs; a record deal might. Read what you sign.' },
     { id: 'exclusive', title: 'What "exclusive" means', text: 'Exclusive means you promise not to do the same thing with anyone else for a time. An exclusive booking means you cannot play that venue\'s night for another promoter. Exclusivity should have a clear end date and a clear scope.' },
     { id: 'pay', title: 'What you get paid', text: 'A contract should say what you get and when. "Exposure" is not payment. In this game there is no money at all — this card is only about reading real contracts someday.' },
     { id: 'cancel', title: 'Cancelling', text: 'Look for what happens if either side cancels: who keeps any deposit, and how much notice is needed.' },
   ];
   // DRAFT — awaiting Jason's confirmation. Red flags in plain language.
   V.RED_FLAGS = [
-    { id: 'rights-forever', text: '"Artist assigns all rights in all recordings, worldwide, in perpetuity."', flag: 'It takes all your rights forever, everywhere. That is a very big thing to sign.' },
+    { id: 'rights-forever', text: '"Artist assigns all rights in all recordings, worldwide, in perpetuity."', flag: 'It hands over every right in all your recordings, everywhere, for good. That is a very big thing to sign.' },
     { id: 'no-end', text: '"This agreement is exclusive with no end date."', flag: 'Exclusive with no end date means you may be locked in forever.' },
     { id: 'blank', text: '"Sign here; the details will be filled in later."', flag: 'Never sign a blank or incomplete contract.' },
     { id: 'verbal', text: '"Don\'t worry, we\'ll sort out payment verbally."', flag: 'Payment promises should be written down, not verbal.' },
@@ -13480,7 +13540,7 @@ svg .fig-eyes { transform-box: fill-box; transform-origin: center; animation: it
     { id: 'numbers', title: 'Notes are numbers', text: 'Every key has a number. Middle C is note 60. Each semitone up adds 1, so C# is 61 and the C above middle C is 72.' },
     { id: 'on-off', title: 'Note on and note off', text: 'Pressing a key sends note-on; releasing it sends note-off. A note-on with velocity 0 also means note-off.' },
     { id: 'velocity', title: 'Velocity is how hard', text: 'Velocity runs from 1 (soft) to 127 (hard). It usually changes how loud or bright the sound is.' },
-    { id: 'channels', title: 'Channels', text: 'Messages travel on one of 16 channels, so several instruments can share one cable and each listens to its own channel.' },
+    { id: 'channels', title: 'Channels', text: 'Notes travel on one of 16 channels, so several instruments can share one cable and each listens to its own channel.' },
   ];
   // Note number to name, in the game's own convention (middle C = 60 = C4).
   V.noteName = (n) => (Number.isInteger(n) && n >= 0 && n <= 127 ? RC.theory.name(n) : null);
